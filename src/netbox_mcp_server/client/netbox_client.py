@@ -35,7 +35,7 @@ class NetBoxClientBase(abc.ABC):
             id: Optional ID to retrieve a specific object
             params: Optional query parameters for filtering
             fallback_endpoint: Optional alternative endpoint to try if primary returns 404
-                               (used for NetBox version compatibility)
+                                (used for NetBox version compatibility)
 
         Returns:
             For single object queries (with id): Returns the object dict
@@ -175,9 +175,11 @@ class NetBoxRestClient(NetBoxClientBase):
         self.token = token
         self.verify_ssl = verify_ssl
         self.session = requests.Session()
+        # v2 tokens (nbt_<key>.<secret>) use "Bearer", v1 tokens use "Token"
+        scheme = "Bearer" if token.startswith("nbt_") else "Token"
         self.session.headers.update(
             {
-                "Authorization": f"Token {token}",
+                "Authorization": f"{scheme} {token}",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             }
@@ -205,7 +207,7 @@ class NetBoxRestClient(NetBoxClientBase):
             id: Optional ID to retrieve a specific object
             params: Optional query parameters for filtering
             fallback_endpoint: Optional alternative endpoint to try if primary returns 404
-                               (used for NetBox version compatibility)
+                                (used for NetBox version compatibility)
 
         Returns:
             For single object queries (with id): Returns the object dict

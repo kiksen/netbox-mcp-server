@@ -30,8 +30,11 @@ This is a [Model Context Protocol](https://modelcontextprotocol.io/) server for 
 
 | Tool | Description |
 |------|-------------|
-| `netbox_review_vlan_prefix_plan` | Presents a plan of VLANs and prefixes for user confirmation before creation |
-| `netbox_create_vlan_prefix_batch` | Creates VLANs and associated prefixes in NetBox after explicit user confirmation |
+| `netbox_create_vlan_prefix_batch` | Previews VLANs and prefixes, creates them with `confirmed=true` |
+| `netbox_create_object` | Creates one object of a type allowed in the rules file |
+| `netbox_update_object` | Changes allowed fields of one object |
+| `netbox_create_ip_address` | Creates a given IP address, mask and tenant from its prefix |
+| `netbox_create_next_free_ip_address` | Creates the next free IP address of a prefix |
 
 > Note: the set of supported object types is explicitly defined and limited to the core NetBox objects, and won't work with object types from plugins.
 
@@ -228,8 +231,8 @@ The LLM will:
 1. Look up the site summary prefixes for Bonn to find the correct parent prefix
 2. Find the next two available `/28` subnets
 3. Determine the correct VLAN IDs and role
-4. Call `netbox_review_vlan_prefix_plan` to show you a summary table for review
-5. Only after your explicit confirmation call `netbox_create_vlan_prefix_batch` to create the VLANs and prefixes
+4. Call `netbox_create_vlan_prefix_batch` without `confirmed` to show you a summary table
+5. Only after your explicit confirmation call it again with `confirmed=true`
 
 > **Rules enforced automatically:**
 > - Each prefix must have a role: `access` or `production`
@@ -237,6 +240,58 @@ The LLM will:
 > - VLAN names are derived from the description (max 15 characters)
 > - If the site has a tenant, it is automatically applied to both VLAN and prefix
 > - Duplicate VLAN IDs within the same VLAN group are detected and reported before creation
+
+### VLAN and Prefix Rules
+
+Allowed IPAM roles, their VLAN ranges, the categories (sub-types of a role such as lab), the maximum VLAN name length and the site summary role
+are defined in `src/netbox_mcp_server/rules.toml`. To use your own file, set
+`RULES_FILE=/path/to/rules.toml` (with Docker, mount the file into the container).
+The server enforces these rules and puts them into the tool descriptions. Restart the server
+and reconnect the client after a change. The roles must also exist in NetBox.
+
+### Changing Objects
+
+`netbox_update_object` changes only the fields listed under `[update."<object_type>"]` in the
+rules file (default: `address` and `description` of IP addresses). Without `confirmed=True` it
+only returns the old and new values. IP addresses need a subnet mask. The API token needs
+write permission.
+
+`netbox_create_object` works the same way for the types listed under `[create."<object_type>"]`
+(default: VLAN groups).
+
+IP addresses have their own tools: `netbox_get_next_free_ip_address`,
+`netbox_create_ip_address` and `netbox_create_next_free_ip_address`. Mask and tenant come
+from the active prefix. `[ip]` in the rules file sets how many addresses at the start of a
+prefix the automatic choice leaves free.
+
+### Approval Before Writing (Note, Not Set Up)
+
+The server cannot tell whether a user really saw a preview: `confirmed=true` is set by the LLM.
+An `ask` permission rule in Claude Code forces a prompt, but on every call, previews included.
+
+Idea: a `PreToolUse` hook that only asks when `confirmed` is true. Then remove the `ask` list,
+allow the writing tools and add this to `.claude/settings.local.json` (needs `jq`, not yet
+tried in Claude Code):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__netbox__netbox_(create|update)_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "jq -c 'if .tool_input.confirmed == true then {hookSpecificOutput: {hookEventName: \"PreToolUse\", permissionDecision: \"ask\", permissionDecisionReason: \"NetBox write\"}} else empty end'"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Antigravity (`agy`) has `PreToolUse` hooks too (decision `force_ask`), with a different format.
 
 ### Field Filtering (Token Optimization)
 

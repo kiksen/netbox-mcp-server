@@ -1,0 +1,40 @@
+# Regeln fuer VLANs und Prefixe. Der Server liest die Datei beim Start:
+# Er prueft damit und erzeugt daraus die Beschreibungen fuer das LLM.
+# Eigene Datei verwenden: Umgebungsvariable RULES_FILE=/pfad/rules.toml
+
+[site_summary]
+role = "site-summary" # IPAM-Rolle (Slug) der Summary-Prefixe einer Site
+
+[vlan]
+max_name_length = 15
+
+# Jeder Block [roles.<slug>] ist eine erlaubte Rolle. Sie muss in NetBox existieren.
+[roles.access]
+
+[roles.production]
+vlan_range = [400, 499]
+
+# Kategorien sind Unterarten einer Rolle: In NetBox steht die Rolle,
+# der VLAN-Bereich der Kategorie ersetzt den der Rolle.
+[categories.lab]
+role = "access"
+vlan_range = [651, 699]
+
+# Felder, die netbox_update_object aendern darf, je Objekttyp.
+[update."ipam.ipaddress"]
+fields = ["address", "description"]
+
+# Objekttypen, die netbox_create_object anlegen darf, mit ihren Feldern.
+[create."ipam.vlangroup"]
+required = ["name", "slug", "scope_type", "scope_id"]
+optional = ["description"]
+
+# Automatische Wahl der naechsten freien IP: so viele Adressen am Netzanfang bleiben frei.
+# IP-Adressen werden ueber eigene Tools angelegt, nicht ueber [create].
+[ip]
+skip_first = 10
+
+[ip.skip_first_by_mask]
+"26" = 6
+"27" = 6
+"28" = 6

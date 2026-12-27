@@ -127,6 +127,12 @@ def get_stuff(t, f):
         return None
 ```
 
+### Indentation
+- Every indented line in Python files uses a multiple of 4 spaces, **also inside multi-line
+  strings** (docstrings, `description="..."`, examples). Other widths show up as red blocks in VS Code.
+- Nest lists and continuation lines in steps of 4, never align them to a word or bracket above.
+- No tabs, no trailing whitespace. `ruff format` does not fix indentation inside strings.
+
 ### Architecture Patterns
 
 - **Abstraction layer**: `NetBoxClientBase` defines interface for future ORM implementation

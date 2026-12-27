@@ -24,25 +24,40 @@ def http_error(status: int) -> requests.HTTPError:
     return requests.HTTPError(response=response)
 
 
-def test_resolve_by_lowercased_slug(adapter: NetboxAdapter, mock_client: MagicMock) -> None:
-    """A capitalised name matching the slug needs one request."""
+def test_resolve_by_exact_slug(adapter: NetboxAdapter, mock_client: MagicMock) -> None:
+    """An exactly matching slug needs one request."""
     mock_client.get.side_effect = [page(BONN)]
-    assert adapter._resolve_site("Bonn") == BONN
+    assert adapter._resolve_site("bonn") == BONN
     mock_client.get.assert_called_once_with("dcim/sites", params={"slug": "bonn", "limit": 10})
+
+
+def test_resolve_uppercase_slug_keeps_case(adapter: NetboxAdapter, mock_client: MagicMock) -> None:
+    """The input is not lowercased, so capitalised slugs match directly."""
+    site = {"id": 5, "name": "Standort Bonn", "slug": "BN-01"}
+    mock_client.get.side_effect = [page(site)]
+    assert adapter._resolve_site("BN-01") == site
+    mock_client.get.assert_called_once_with("dcim/sites", params={"slug": "BN-01", "limit": 10})
+
+
+def test_resolve_slug_ignoring_case(adapter: NetboxAdapter, mock_client: MagicMock) -> None:
+    """A differently cased slug is found with slug__ie."""
+    mock_client.get.side_effect = [page(), page(BONN)]
+    assert adapter._resolve_site("BONN") == BONN
+    mock_client.get.assert_called_with("dcim/sites", params={"slug__ie": "BONN", "limit": 10})
 
 
 def test_resolve_by_name(adapter: NetboxAdapter, mock_client: MagicMock) -> None:
     """If the slug differs, the case-insensitive name is used."""
-    mock_client.get.side_effect = [page(), page(SUED)]
+    mock_client.get.side_effect = [page(), page(), page(SUED)]
     assert adapter._resolve_site("bonn süd") == SUED
 
 
 @pytest.mark.parametrize(
     "responses",
     [
-        [page(), page(), page(BONN)],
-        [page(), page(BONN, SUED)],
         [page(), page(), page(), page(BONN)],
+        [page(), page(), page(BONN, SUED)],
+        [page(), page(), page(), page(), page(BONN)],
     ],
 )
 def test_resolve_never_picks_a_candidate(
@@ -66,7 +81,7 @@ def test_prefixes_direct_hit(adapter: NetboxAdapter, mock_client: MagicMock) -> 
     mock_client.get.side_effect = [page({"prefix": "10.0.0.0/24"})]
     adapter.get_site_summary_prefixes("Bonn")
     mock_client.get.assert_called_once()
-    assert mock_client.get.call_args.kwargs["params"]["site"] == "bonn"
+    assert mock_client.get.call_args.kwargs["params"]["site"] == "Bonn"
 
 
 def test_prefixes_empty_for_correct_site(adapter: NetboxAdapter, mock_client: MagicMock) -> None:
@@ -81,7 +96,13 @@ def test_prefixes_retry_with_resolved_slug(
     adapter: NetboxAdapter, mock_client: MagicMock, first: object
 ) -> None:
     """Empty result or HTTP 400 triggers resolution and a retry."""
-    mock_client.get.side_effect = [first, page(), page(SUED), page({"prefix": "10.0.0.0/24"})]
+    mock_client.get.side_effect = [
+        first,
+        page(),
+        page(),
+        page(SUED),
+        page({"prefix": "10.0.0.0/24"}),
+    ]
     result = adapter.get_site_summary_prefixes("Bonn Süd")
     assert result == page({"prefix": "10.0.0.0/24"})
     assert mock_client.get.call_args.kwargs["params"]["site"] == "bonn-sued"
@@ -99,7 +120,7 @@ def test_prefixes_reraise_unrelated_errors(
 
 @pytest.mark.parametrize(
     ("extra", "expected"),
-    [({"scope_type": "dcim.site", "scope": BONN}, BONN), ({}, {"slug": "bonn"})],
+    [({"scope_type": "dcim.site", "scope": BONN}, BONN), ({}, {"slug": "Bonn"})],
 )
 def test_next_prefix_returns_site(
     adapter: NetboxAdapter,
@@ -125,7 +146,7 @@ def test_batch_creates_nothing_for_unclear_site(
     adapter: NetboxAdapter, mock_client: MagicMock
 ) -> None:
     """The write tool aborts on an ambiguous site."""
-    mock_client.get.side_effect = [page(), page(BONN, SUED)]
+    mock_client.get.side_effect = [page(), page(), page(BONN, SUED)]
     with pytest.raises(ValueError, match="ambiguous"):
         adapter.create_vlan_prefix_batch("bon", [], confirmed=True)
     mock_client.create.assert_not_called()

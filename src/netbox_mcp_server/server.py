@@ -13,11 +13,13 @@ from netbox_mcp_server.client.netbox_client import NetBoxRestClient
 from netbox_mcp_server.config import Settings, configure_logging
 from netbox_mcp_server.depends import get_adapter
 from netbox_mcp_server.netbox_types import NETBOX_OBJECT_TYPES
+from netbox_mcp_server.rules import get_rules
 
 logger = logging.getLogger(__name__)
 
 
 settings: Settings | None = None
+RULES = get_rules()
 
 
 class StaticBearerTokenVerifier(TokenVerifier):
@@ -51,7 +53,11 @@ async def server_lifespan(server):
         raise
 
 
-mcp = FastMCP("NetBox", instructions=CONST.INSTRUCTIONS, lifespan=server_lifespan)
+mcp = FastMCP(
+    "NetBox",
+    instructions=f"{CONST.INSTRUCTIONS}\n{RULES.describe()}",
+    lifespan=server_lifespan,
+)
 
 
 @mcp.tool(
@@ -68,14 +74,14 @@ mcp = FastMCP("NetBox", instructions=CONST.INSTRUCTIONS, lifespan=server_lifespa
                 Invalid: Multi-hop like {'device__site_id': 1} - NOT supported
 
                 Lookup suffixes: n, ic, nic, isw, nisw, iew, niew, ie, nie,
-                                 empty, regex, iregex, lt, lte, gt, gte, in
+                                    empty, regex, iregex, lt, lte, gt, gte, in
 
                 Names typed by the user may differ in upper/lower case. Use 'name__ie'
                 (exact, case-insensitive) or 'name__ic' (contains) instead of 'name'.
 
                 Two-step pattern for cross-relationship queries:
-                  sites = netbox_get_objects('dcim.site', {'name__ie': 'nyc'})
-                  netbox_get_objects('dcim.device', {'site_id': sites[0]['id']})
+                    sites = netbox_get_objects('dcim.site', {'name__ie': 'nyc'})
+                    netbox_get_objects('dcim.device', {'site_id': sites[0]['id']})
 
         fields: Optional list of specific fields to return
                 **IMPORTANT: ALWAYS USE THIS PARAMETER TO MINIMIZE TOKEN USAGE**
@@ -93,35 +99,35 @@ mcp = FastMCP("NetBox", instructions=CONST.INSTRUCTIONS, lifespan=server_lifespa
                 **Always specify only the fields you actually need.**
 
         brief: returns only a minimal representation of each object in the response.
-               This is useful when you need only a list of available objects without any related data.
+                This is useful when you need only a list of available objects without any related data.
 
         limit: Maximum results to return (default 5, max 100)
-               Start with default, increase only if needed
+                Start with default, increase only if needed
 
         offset: Skip this many results for pagination (default 0)
                 Example: offset=0 (page 1), offset=5 (page 2), offset=10 (page 3)
 
         ordering: Fields used to determine sort order of results.
-                  Field names may be prefixed with '-' to invert the sort order.
-                  Multiple fields may be specified with a list of strings.
+                    Field names may be prefixed with '-' to invert the sort order.
+                    Multiple fields may be specified with a list of strings.
 
-                  Examples:
-                  - 'name' (alphabetical by name)
-                  - '-id' (ordered by ID descending)
-                  - ['facility', '-name'] (by facility, then by name descending)
-                  - None, '' or [] (default NetBox ordering)
+                    Examples:
+                    - 'name' (alphabetical by name)
+                    - '-id' (ordered by ID descending)
+                    - ['facility', '-name'] (by facility, then by name descending)
+                    - None, '' or [] (default NetBox ordering)
 
 
     Returns:
         Paginated response dict with the following structure:
             - count: Total number of objects matching the query
-                     ALWAYS REFER TO THIS FIELD FOR THE TOTAL NUMBER OF OBJECTS MATCHING THE QUERY
+                        ALWAYS REFER TO THIS FIELD FOR THE TOTAL NUMBER OF OBJECTS MATCHING THE QUERY
             - next: URL to next page (or null if no more pages)
                     ALWAYS REFER TO THIS FIELD FOR THE NEXT PAGE OF RESULTS
             - previous: URL to previous page (or null if on first page)
                         ALWAYS REFER TO THIS FIELD FOR THE PREVIOUS PAGE OF RESULTS
             - results: Array of objects for this page
-                       ALWAYS REFER TO THIS FIELD FOR THE OBJECTS ON THIS PAGE
+                        ALWAYS REFER TO THIS FIELD FOR THE OBJECTS ON THIS PAGE
 
     ENSURE YOU ARE AWARE THE RESULTS ARE PAGINATED BEFORE PROVIDING RESPONSE TO THE USER.
 
@@ -184,7 +190,7 @@ def netbox_get_object_by_id(
                 Uses NetBox's native field filtering via ?fields= parameter.
                 **Always specify only the fields you actually need.**
         brief: returns only a minimal representation of the object in the response.
-               This is useful when you need only a summary of the object without any related data.
+                This is useful when you need only a summary of the object without any related data.
 
     Returns:
         Object dict (complete or with only requested fields based on fields parameter)
@@ -204,19 +210,19 @@ def netbox_get_changelogs(filters: dict[str, Any], ctx: Context = CurrentContext
     Returns:
         Paginated response dict with the following structure:
             - count: Total number of changelog entries matching the query
-                     ALWAYS REFER TO THIS FIELD FOR THE TOTAL NUMBER OF CHANGELOG ENTRIES MATCHING THE QUERY
+                        ALWAYS REFER TO THIS FIELD FOR THE TOTAL NUMBER OF CHANGELOG ENTRIES MATCHING THE QUERY
             - next: URL to next page (or null if no more pages)
                     ALWAYS REFER TO THIS FIELD FOR THE NEXT PAGE OF RESULTS
             - previous: URL to previous page (or null if on first page)
                         ALWAYS REFER TO THIS FIELD FOR THE PREVIOUS PAGE OF RESULTS
             - results: Array of changelog entries for this page
-                       ALWAYS REFER TO THIS FIELD FOR THE CHANGELOG ENTRIES ON THIS PAGE
+                        ALWAYS REFER TO THIS FIELD FOR THE CHANGELOG ENTRIES ON THIS PAGE
 
     Filtering options include:
     - user_id: Filter by user ID who made the change
     - user: Filter by username who made the change
     - changed_object_type_id: Filter by numeric ContentType ID (e.g., 21 for dcim.device)
-                              Note: This expects a numeric ID, not an object type string
+                                Note: This expects a numeric ID, not an object type string
     - changed_object_id: Filter by ID of the changed object
     - object_repr: Filter by object representation (usually contains object name)
     - action: Filter by action type (created, updated, deleted)
@@ -262,12 +268,12 @@ def netbox_get_changelogs(filters: dict[str, Any], ctx: Context = CurrentContext
 
     Args:
         query: Search term (device names, IPs, serial numbers, hostnames, site names)
-               Examples: 'switch01', '192.168.1.1', 'NYC-DC1', 'SN123456'
+                Examples: 'switch01', '192.168.1.1', 'NYC-DC1', 'SN123456'
         object_types: Limit search to specific types (optional)
-                     Default: ["""
+                        Default: ["""
     + "', '".join(CONST.DEFAULT_SEARCH_TYPES)
     + """]
-                     Examples: ['dcim.device', 'ipam.ipaddress', 'dcim.site']
+                        Examples: ['dcim.device', 'ipam.ipaddress', 'dcim.site']
         fields: Optional list of specific fields to return (reduces response size) IT IS STRONGLY RECOMMENDED TO USE THIS PARAMETER TO MINIMIZE TOKEN USAGE.
                 - None or [] = returns all fields (no filtering)
                 - ['id', 'name'] = returns only specified fields
@@ -333,10 +339,10 @@ def netbox_search_objects(
 
     Returns:
         Dict with:
-          - next_available_prefix: CIDR of the first available subnet (e.g. "10.0.1.128/26")
-          - container: Info about the container prefix (id, prefix, site, status);
-                       site holds the slug and, if available, id and name
-          - available_block: The free block from which the subnet was carved
+            - next_available_prefix: CIDR of the first available subnet (e.g. "10.0.1.128/26")
+            - container: Info about the container prefix (id, prefix, site, status);
+                        site holds the slug and, if available, id and name
+            - available_block: The free block from which the subnet was carved
     """,
 )
 def netbox_get_next_available_prefix(
@@ -357,7 +363,7 @@ def netbox_get_next_available_prefix(
 
 @mcp.tool(
     description="""
-    Get all prefixes with IPAM role 'site-summary' for a specific site.
+    Get all site summary prefixes for a specific site.
 
     This tool retrieves all summary prefixes assigned to a site, which are used
     to document the overall IP address space allocated to that site.
@@ -389,7 +395,7 @@ def netbox_get_site_summary_prefixes(
     ctx: Context = CurrentContext(),
 ) -> dict[str, Any] | list[dict[str, Any]]:
     """
-    Get all prefixes with IPAM role 'site-summary' for a specific site.
+    Get all site summary prefixes for a specific site.
     """
     nb = get_adapter(ctx)
     return nb.get_site_summary_prefixes(site, fields, limit, offset)
@@ -439,9 +445,9 @@ def netbox_get_vlan_groups_for_site(
 
     Returns:
         Dict with:
-          - count: Total number of VLANs
-          - vlan_group: The resolved VLAN group (id, name)
-          - results: List of VLANs with only id, vid, name
+            - count: Total number of VLANs
+            - vlan_group: The resolved VLAN group (id, name)
+            - results: List of VLANs with only id, vid, name
     """,
 )
 def netbox_get_vlans_for_site(
@@ -485,96 +491,36 @@ def netbox_check_vlan_id_in_vlan_group(
 
 @mcp.tool(
     description="""
-    Present a plan of VLANs and prefixes for user confirmation BEFORE creating them.
-
-    This tool MUST be called before netbox_create_vlan_prefix_batch to let the user
-    review and confirm all planned entries. It shows the site details and a structured
-    table of the planned VLANs/prefixes.
-
-    Rules that are validated:
-    - role must be 'access' or 'production'
-    - production prefixes must have a VLAN ID between 400 and 499
-
-    Conflict detection:
-    - If a VLAN ID already exists in the site's VLAN group, its current name,
-      description and associated prefixes are shown so the user can decide whether
-      to overwrite.
-    - If a vlan description or a vlan name is already used, ask the user to decide whether to overwrite.
-
-    Args:
-        site: Name or slug of the target site, case-insensitive (e.g. "Bonn")
-        entries: List of planned entries, each with:
-                 - vlan_id: The VLAN ID (1-4094)
-                 - prefix: The prefix in CIDR notation (e.g. "10.200.1.0/24")
-                 - role: IPAM role, either 'access' or 'production'
-                 - description: Description for VLAN and prefix
-
-    Returns:
-        Dict with:
-            - confirmed: Always False - user must explicitly confirm via separate call
-            - site: Site details (name, slug, tenant)
-            - plan: List of validated entries with warnings
-            - conflicts: List of VLAN IDs that already exist, with current details
-            - validation_errors: List of rule violations found
-            - summary: Human-readable summary table for display
-    """,
-)
-def netbox_review_vlan_prefix_plan(
-    site: Annotated[
-        str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
-    ],
-    entries: Annotated[
-        list[dict[str, Any]],
-        Field(
-            description="List of dicts with keys: vlan_id (int), prefix (str), role (str), description (str)"
-        ),
-    ],
-    ctx: Context = CurrentContext(),
-) -> dict[str, Any]:
-    """
-    Present a plan of VLANs and prefixes for user confirmation before creation.
-    """
-    nb = get_adapter(ctx)
-    return nb.review_vlan_prefix_plan(site, entries)
-
-
-@mcp.tool(
-    description="""
     Create VLANs and their associated prefixes in NetBox for a specific site.
 
-    IMPORTANT: This tool MUST only be called after netbox_review_vlan_prefix_plan has been
-    presented to the user and the user has explicitly confirmed the plan. The 'confirmed'
-    parameter must be set to True to proceed - set it to True ONLY after the user has
-    reviewed the summary table and given explicit approval.
+    First call with confirmed=False: nothing is written. The entries are validated and
+    existing VLANs, duplicate descriptions and missing VLAN groups or roles are reported.
+    Show the user the summary table, the warnings and the validation errors.
+    Call again with confirmed=True only after the user has explicitly approved the plan.
 
-    For each entry the tool will:
-      1. Create a VLAN with the given vlan_id in the site's VLAN group
-      2. Create a prefix linked to the VLAN, with the correct role and site
-
-    If a VLAN already exists and overwrite_existing_vlans is False (default), the entry
-    is skipped with an error. Set overwrite_existing_vlans=True only after the user has
-    explicitly confirmed overwriting the conflicting VLANs shown by netbox_review_vlan_prefix_plan.
-
-    If the site has a tenant, the tenant is automatically applied to both VLAN and prefix.
+    For each entry a VLAN is created in the site's VLAN group and a prefix linked to it.
+    If a VLAN already exists, the entry is skipped with an error unless
+    overwrite_existing_vlans is True. Set it only after the user has confirmed overwriting.
+    If the site has a tenant, it is applied to VLAN and prefix.
 
     Args:
         site: Name or slug of the target site, case-insensitive (e.g. "Bonn")
-        entries: List of entries to create, each with:
-                 - vlan_id: The VLAN ID (1-4094)
-                 - prefix: The prefix in CIDR notation (e.g. "10.200.0.0/28")
-                 - role: IPAM role slug, either 'access' or 'production'
-                 - description: Description applied to both VLAN and prefix
-                 - vlan_name: Optional VLAN name (defaults to "VLAN-<vlan_id>")
-        confirmed: Must be True - only set after user has explicitly approved the plan
-                   shown by netbox_review_vlan_prefix_plan
-        overwrite_existing_vlans: If True, existing VLANs are reused and their description
-                                  is updated. Only set after user confirmed overwrite.
+        entries: List of entries, each with:
+            - vlan_id: The VLAN ID (1-4094)
+            - prefix: The prefix in CIDR notation (e.g. "10.200.0.0/28")
+            - role: IPAM role slug, one of the allowed roles below
+            - category: Optional category listed with the allowed roles
+            - description: Description applied to both VLAN and prefix
+            - vlan_name: Optional VLAN name (defaults to "VLAN-<vlan_id>")
+        confirmed: False returns the preview, True creates
+        overwrite_existing_vlans: Reuse existing VLANs and update their name and description
 
     Returns:
-        Dict with:
-            - created: List of created objects, each with 'vlan' and 'prefix' sub-dicts
-            - errors: List of errors that occurred during creation
-    """,
+        confirmed=False: site, plan, conflicts, validation_errors and summary
+        confirmed=True: created and errors
+
+    """
+    + RULES.describe()
 )
 def netbox_create_vlan_prefix_batch(
     site: Annotated[
@@ -583,13 +529,12 @@ def netbox_create_vlan_prefix_batch(
     entries: Annotated[
         list[dict[str, Any]],
         Field(
-            description="List of dicts with keys: vlan_id (int), prefix (str), role (str), description (str), vlan_name (str, optional)"
+            description="List of dicts with keys: vlan_id (int), prefix (str), role (str), description (str), category (str, optional), vlan_name (str, optional)"
         ),
     ],
     confirmed: Annotated[
-        bool,
-        Field(description="Must be True - only set after user has explicitly approved the plan"),
-    ],
+        bool, Field(description="True only after the user has approved the preview")
+    ] = False,
     overwrite_existing_vlans: Annotated[
         bool,
         Field(
@@ -603,6 +548,120 @@ def netbox_create_vlan_prefix_batch(
     """
     nb = get_adapter(ctx)
     return nb.create_vlan_prefix_batch(site, entries, confirmed, overwrite_existing_vlans)
+
+
+@mcp.tool(
+    description="""
+    Change fields of one existing NetBox object. Only the fields sent are changed.
+
+    First call with confirmed=False and show the user the old and new values. Call again
+    with confirmed=True only after the user has explicitly approved them.
+
+    An IP address needs a subnet mask (e.g. "10.0.1.20/24"). Never guess the mask,
+    ask the user if it is unknown. An empty string clears a field.
+
+    """
+    + RULES.describe_updates()
+)
+def netbox_update_object(
+    object_type: Annotated[str, Field(description="NetBox object type, e.g. 'ipam.ipaddress'")],
+    object_id: Annotated[int, Field(description="Numeric ID of the object")],
+    changes: Annotated[
+        dict[str, Any], Field(description="Only the fields to change with their new values")
+    ],
+    confirmed: Annotated[
+        bool, Field(description="True only after the user has approved the preview")
+    ] = False,
+    ctx: Context = CurrentContext(),
+) -> dict[str, Any]:
+    """
+    Preview or apply a change to one object.
+    """
+    nb = get_adapter(ctx)
+    return nb.update_object(object_type, object_id, changes, confirmed)
+
+
+@mcp.tool(
+    description="""
+    Create one NetBox object. For VLANs with prefixes use netbox_create_vlan_prefix_batch.
+
+    First call with confirmed=False and show the user the data. Call again with
+    confirmed=True only after the user has explicitly approved it.
+
+    For IP addresses use netbox_create_ip_address.
+    A VLAN group of a site uses scope_type "dcim.site" and the site ID as scope_id.
+
+    """
+    + RULES.describe_creates()
+)
+def netbox_create_object(
+    object_type: Annotated[str, Field(description="NetBox object type, e.g. 'ipam.ipaddress'")],
+    data: Annotated[dict[str, Any], Field(description="Field values of the new object")],
+    confirmed: Annotated[
+        bool, Field(description="True only after the user has approved the preview")
+    ] = False,
+    ctx: Context = CurrentContext(),
+) -> dict[str, Any]:
+    """
+    Preview or create one object.
+    """
+    nb = get_adapter(ctx)
+    return nb.create_object(object_type, data, confirmed)
+
+
+Prefix = Annotated[str, Field(description="Active prefix in CIDR notation, e.g. '10.0.0.0/24'")]
+Description = Annotated[str, Field(description="What the address is used for")]
+DnsName = Annotated[str, Field(description="Optional DNS name")]
+Confirmed = Annotated[bool, Field(description="True only after the user has approved the preview")]
+
+
+@mcp.tool
+def netbox_get_next_free_ip_address(
+    prefix: Prefix, ctx: Context = CurrentContext()
+) -> dict[str, Any]:
+    """
+    Show the next free IP address of an active prefix. Creates nothing.
+    """
+    return get_adapter(ctx).get_next_free_ip_address(prefix)
+
+
+@mcp.tool
+def netbox_create_ip_address(
+    address: Annotated[str, Field(description="IPv4 address without mask, e.g. '10.0.0.20'")],
+    description: Description,
+    dns_name: DnsName = "",
+    confirmed: Confirmed = False,
+    ctx: Context = CurrentContext(),
+) -> dict[str, Any]:
+    """
+    Create a given IP address. Mask and tenant come from its active prefix.
+
+    First call with confirmed=False and show the user the preview. Call again with
+    confirmed=True only after the user has explicitly approved it.
+    """
+    return get_adapter(ctx).create_ip_address(address, description, dns_name, confirmed)
+
+
+@mcp.tool
+def netbox_create_next_free_ip_address(
+    prefix: Prefix,
+    description: Description,
+    dns_name: DnsName = "",
+    address: Annotated[
+        str | None, Field(description="Address from the preview, required with confirmed=True")
+    ] = None,
+    confirmed: Confirmed = False,
+    ctx: Context = CurrentContext(),
+) -> dict[str, Any]:
+    """
+    Create the next free IP address of an active prefix.
+
+    First call with confirmed=False and show the user the preview. After explicit approval
+    call again with confirmed=True and the address from the preview.
+    """
+    return get_adapter(ctx).create_next_free_ip_address(
+        prefix, description, dns_name, address, confirmed
+    )
 
 
 def main() -> None:

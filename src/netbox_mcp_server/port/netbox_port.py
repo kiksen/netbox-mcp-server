@@ -76,19 +76,6 @@ class NetboxPort(Protocol):
         vid: Annotated[int, Field(description="VLAN ID to check (1-4094)", ge=1, le=4094)],
     ) -> dict[str, Any]: ...
 
-    def review_vlan_prefix_plan(
-        self,
-        site: Annotated[
-            str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
-        ],
-        entries: Annotated[
-            list[dict[str, Any]],
-            Field(
-                description="List of dicts with keys: vlan_id (int), prefix (str), role (str), description (str)"
-            ),
-        ],
-    ) -> dict[str, Any]: ...
-
     def create_vlan_prefix_batch(
         self,
         site: Annotated[
@@ -100,12 +87,7 @@ class NetboxPort(Protocol):
                 description="List of dicts with keys: vlan_id (int), prefix (str), role (str), description (str), vlan_name (str, optional)"
             ),
         ],
-        confirmed: Annotated[
-            bool,
-            Field(
-                description="Must be True - only set after user has explicitly approved the plan"
-            ),
-        ],
+        confirmed: bool = False,
         overwrite_existing_vlans: Annotated[
             bool,
             Field(
@@ -115,3 +97,37 @@ class NetboxPort(Protocol):
     ) -> dict[str, Any]: ...
 
     def _get_endpoint_info(self, object_type: str) -> tuple[str, str | None]: ...
+
+    def update_object(
+        self,
+        object_type: str,
+        object_id: int,
+        changes: dict[str, Any],
+        confirmed: bool = False,
+    ) -> dict[str, Any]: ...
+
+    def create_object(
+        self,
+        object_type: str,
+        data: dict[str, Any],
+        confirmed: bool = False,
+    ) -> dict[str, Any]: ...
+
+    def get_next_free_ip_address(self, prefix: str) -> dict[str, Any]: ...
+
+    def create_ip_address(
+        self,
+        address: str,
+        description: str,
+        dns_name: str = "",
+        confirmed: bool = False,
+    ) -> dict[str, Any]: ...
+
+    def create_next_free_ip_address(
+        self,
+        prefix: str,
+        description: str,
+        dns_name: str = "",
+        address: str | None = None,
+        confirmed: bool = False,
+    ) -> dict[str, Any]: ...

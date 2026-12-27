@@ -1,6 +1,6 @@
 import ipaddress
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 import requests
@@ -9,11 +9,13 @@ from netbox_mcp_server import constants as CONST
 from netbox_mcp_server.client.netbox_client import NetBoxRestClient
 from netbox_mcp_server.netbox_types import NETBOX_OBJECT_TYPES
 from netbox_mcp_server.port.netbox_port import NetboxPort
+from netbox_mcp_server.rules import Rules, get_rules
 
 
 @dataclass
 class NetboxAdapter(NetboxPort):
     netbox: NetBoxRestClient
+    rules: Rules = field(default_factory=get_rules)
 
     def validate_filters(self, filters: dict[str, Any]) -> None:
         """
@@ -280,8 +282,8 @@ class NetboxAdapter(NetboxPort):
 
     @staticmethod
     def _slug_form(site: str) -> str:
-        """Turn user input into the usual slug spelling (lowercase, hyphens)."""
-        return re.sub(r"\s+", "-", site.strip().lower())
+        """Turn user input into slug spelling (hyphens for spaces), keeping its case."""
+        return re.sub(r"\s+", "-", site.strip())
 
     def _find_sites(self, lookup: str, value: str) -> list[dict[str, Any]]:
         """Return up to ten sites matching a single NetBox site filter."""
@@ -295,7 +297,7 @@ class NetboxAdapter(NetboxPort):
         """
         Resolve a site name or slug to exactly one NetBox site object.
 
-        Tries the slug first, then the case-insensitive name.
+        Tries the exact slug first, then the slug and the name ignoring case.
 
         Raises:
             ValueError: If no or several sites match; lists the candidates and never picks one.
@@ -304,8 +306,11 @@ class NetboxAdapter(NetboxPort):
         if not name:
             raise ValueError("Site must not be empty")
 
-        matches = self._find_sites("slug", self._slug_form(name)) or self._find_sites(
-            "name__ie", name
+        slug = self._slug_form(name)
+        matches = (
+            self._find_sites("slug", slug)
+            or self._find_sites("slug__ie", slug)
+            or self._find_sites("name__ie", name)
         )
         if len(matches) == 1:
             return matches[0]
@@ -434,10 +439,10 @@ class NetboxAdapter(NetboxPort):
         offset: int = 0,
     ) -> dict[str, Any] | list[dict[str, Any]]:
         """
-        Get all prefixes with IPAM role 'site-summary' for a specific site.
+        Get all site summary prefixes for a specific site.
         """
         params: dict[str, Any] = {
-            "role": "site-summary",
+            "role": self.rules.site_summary.role,
             "limit": limit,
             "offset": offset,
         }
@@ -546,7 +551,7 @@ class NetboxAdapter(NetboxPort):
             "vlan": results[0] if results else None,
         }
 
-    def review_vlan_prefix_plan(
+    def _review_vlan_prefix_plan(
         self,
         site: str,
         entries: list[dict[str, Any]],
@@ -586,7 +591,8 @@ class NetboxAdapter(NetboxPort):
         for i, entry in enumerate(entries):
             vlan_id = entry.get("vlan_id")
             prefix = entry.get("prefix")
-            role = entry.get("role")
+            category = entry.get("category")
+            role = self.rules.effective_role(entry.get("role"), category)
             description = entry.get("description", "")
             warnings: list[str] = []
 
@@ -601,21 +607,11 @@ class NetboxAdapter(NetboxPort):
             if not description:
                 validation_errors.append(f"Entry {i + 1} (VLAN {vlan_id}): missing 'description'")
 
-            # Validate role
-            if role and role not in CONST.VALID_IPAM_ROLES:
-                validation_errors.append(
-                    f"Entry {i + 1} (VLAN {vlan_id}): invalid role '{role}'. "
-                    f"Must be one of: {', '.join(sorted(CONST.VALID_IPAM_ROLES))}"
-                )
-
-            # Validate production VLAN range
-            if role == "production" and vlan_id is not None:
-                lo, hi = CONST.PRODUCTION_VLAN_RANGE
-                if not (lo <= vlan_id <= hi):
-                    validation_errors.append(
-                        f"Entry {i + 1} (VLAN {vlan_id}): production prefixes require "
-                        f"VLAN ID between {lo} and {hi}, got {vlan_id}"
-                    )
+            # Validate role and name against the rules
+            if role and (error := self.rules.role_error(role, vlan_id, category)):
+                validation_errors.append(f"Entry {i + 1} (VLAN {vlan_id}): {error}")
+            if error := self.rules.name_error(entry.get("vlan_name") or f"VLAN-{vlan_id}"):
+                validation_errors.append(f"Entry {i + 1} (VLAN {vlan_id}): {error}")
 
             # Check for existing VLAN conflict
             existing_vlan: dict[str, Any] | None = None
@@ -690,6 +686,7 @@ class NetboxAdapter(NetboxPort):
                     "vlan_id": vlan_id,
                     "prefix": prefix,
                     "role": role,
+                    "category": category,
                     "description": description,
                     "warnings": warnings,
                     "existing_vlan": existing_vlan,
@@ -697,12 +694,29 @@ class NetboxAdapter(NetboxPort):
                 }
             )
 
+        # Report what would make the creation fail
+        if vlan_group_id is None:
+            validation_errors.append(
+                f"Site '{site_info['name']}' has no VLAN group. "
+                "Create one first (netbox_create_object 'ipam.vlangroup')."
+            )
+        for slug in sorted({e["role"] for e in plan if e["role"] in self.rules.roles}):
+            response = cast(
+                dict[str, Any],
+                self.netbox.get("ipam/roles", params={"slug": slug, "limit": 1}),
+            )
+            if not response.get("results"):
+                validation_errors.append(f"IPAM role '{slug}' does not exist in NetBox")
+
         # Step 4: Build summary table
         table_rows: list[str] = []
         for entry in plan:
             conflict_marker = " ⚠" if entry["existing_vlan"] else ""
+            role_label = entry["role"]
+            if entry["category"]:
+                role_label = f"{role_label} ({entry['category']})"
             table_rows.append(
-                f"| {entry['vlan_id']}{conflict_marker} | {entry['prefix']} | {entry['role']} | {entry['description']} |"
+                f"| {entry['vlan_id']}{conflict_marker} | {entry['prefix']} | {role_label} | {entry['description']} |"
             )
 
         summary = (
@@ -759,18 +773,14 @@ class NetboxAdapter(NetboxPort):
         self,
         site: str,
         entries: list[dict[str, Any]],
-        confirmed: bool,
+        confirmed: bool = False,
         overwrite_existing_vlans: bool = False,
     ) -> dict[str, Any]:
         """
-        Create VLANs and prefixes in NetBox after user confirmation.
+        Create VLANs and prefixes; without confirmation only return the validated plan.
         """
         if not confirmed:
-            raise ValueError(
-                "Creation refused: 'confirmed' is False. "
-                "Call netbox_review_vlan_prefix_plan first, present the summary table to the user, "
-                "and only set confirmed=True after the user has explicitly approved the plan."
-            )
+            return self._review_vlan_prefix_plan(site, entries)
 
         # Step 1: Resolve site
         site_obj = self._resolve_site(site)
@@ -791,7 +801,11 @@ class NetboxAdapter(NetboxPort):
         vlan_group_id = vlan_group_results[0]["id"]
 
         # Step 3: Pre-resolve all unique role slugs to IDs
-        role_slugs = {entry["role"] for entry in entries if entry.get("role")}
+        role_slugs = {
+            role
+            for entry in entries
+            if (role := self.rules.effective_role(entry.get("role"), entry.get("category")))
+        }
         role_id_map: dict[str, int] = {}
         for slug in role_slugs:
             role_response = cast(
@@ -812,33 +826,23 @@ class NetboxAdapter(NetboxPort):
             try:
                 vlan_id = entry["vlan_id"]
                 prefix_cidr = entry["prefix"]
-                role = entry["role"]
+                category = entry.get("category")
+                role = self.rules.effective_role(entry.get("role"), category)
                 description = entry.get("description", "")
                 vlan_name = entry.get("vlan_name") or f"VLAN-{vlan_id}"
 
-                # Validate role
-                if role not in CONST.VALID_IPAM_ROLES:
+                if not role:
                     errors.append(
-                        {
-                            "vlan_id": vlan_id,
-                            "prefix": prefix_cidr,
-                            "error": f"Invalid role '{role}'. Must be one of: {', '.join(sorted(CONST.VALID_IPAM_ROLES))}",
-                        }
+                        {"vlan_id": vlan_id, "prefix": prefix_cidr, "error": "missing 'role'"}
                     )
                     continue
 
-                # Validate production VLAN range
-                if role == "production":
-                    lo, hi = CONST.PRODUCTION_VLAN_RANGE
-                    if not (lo <= vlan_id <= hi):
-                        errors.append(
-                            {
-                                "vlan_id": vlan_id,
-                                "prefix": prefix_cidr,
-                                "error": f"Production VLANs require VLAN ID between {lo} and {hi}, got {vlan_id}",
-                            }
-                        )
-                        continue
+                # Validate role and name against the rules
+                if error := self.rules.role_error(role, vlan_id, category) or self.rules.name_error(
+                    vlan_name
+                ):
+                    errors.append({"vlan_id": vlan_id, "prefix": prefix_cidr, "error": error})
+                    continue
 
                 # Step 4: Check if VLAN already exists
                 existing_resp = cast(
@@ -929,6 +933,202 @@ class NetboxAdapter(NetboxPort):
             "created": created,
             "errors": errors,
         }
+
+    def update_object(
+        self,
+        object_type: str,
+        object_id: int,
+        changes: dict[str, Any],
+        confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Change allowed fields of one object; without confirmation only preview.
+
+        Raises:
+            ValueError: If the type, a field or a value is not allowed.
+        """
+        rule = self.rules.update.get(object_type)
+        if rule is None or object_type not in NETBOX_OBJECT_TYPES:
+            raise ValueError(f"'{object_type}' may not be changed. {self.rules.describe_updates()}")
+        refused = sorted(set(changes) - set(rule.fields))
+        if refused or not changes:
+            raise ValueError(
+                f"Fields not allowed or missing: {refused}. {self.rules.describe_updates()}"
+            )
+
+        endpoint, _ = self._get_endpoint_info(object_type)
+        current = cast(dict[str, Any], self.netbox.get(endpoint, id=object_id))
+        if object_type == "ipam.ipaddress" and "address" in changes:
+            self._check_address(changes["address"], current)
+
+        preview = {
+            name: {"old": current.get(name), "new": value} for name, value in changes.items()
+        }
+        result = {"id": object_id, "object": current.get("display"), "changes": preview}
+        if not confirmed:
+            return {"confirmed": False, **result}
+        self.netbox.update(endpoint, object_id, changes)
+        return {"confirmed": True, **result}
+
+    def create_object(
+        self,
+        object_type: str,
+        data: dict[str, Any],
+        confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Create one object of an allowed type; without confirmation only preview.
+
+        Raises:
+            ValueError: If the type, a field or a value is not allowed.
+        """
+        rule = self.rules.create.get(object_type)
+        if rule is None or object_type not in NETBOX_OBJECT_TYPES:
+            raise ValueError(f"'{object_type}' may not be created. {self.rules.describe_creates()}")
+        refused = sorted(set(data) - set(rule.required) - set(rule.optional))
+        missing = sorted(name for name in rule.required if data.get(name) in (None, ""))
+        if refused or missing:
+            raise ValueError(
+                f"Fields not allowed: {refused}, missing: {missing}. "
+                f"{self.rules.describe_creates()}"
+            )
+        if not confirmed:
+            return {"confirmed": False, "object_type": object_type, "data": data}
+        endpoint, _ = self._get_endpoint_info(object_type)
+        created = self.netbox.create(endpoint, data)
+        return {"confirmed": True, "id": created["id"], "object": created.get("display")}
+
+    def get_next_free_ip_address(self, prefix: str) -> dict[str, Any]:
+        """
+        Return the next free address of an active prefix without creating it.
+
+        Raises:
+            ValueError: If there is no such active prefix or no free address.
+        """
+        found = self._active_prefixes({"prefix": prefix})
+        if len(found) != 1:
+            raise ValueError(f"Expected one active prefix '{prefix}', found {len(found)}")
+        network = ipaddress.ip_network(found[0]["prefix"])
+        skipped = self.rules.ip.skipped(network.prefixlen)
+        available = cast(
+            list[dict[str, Any]],
+            self.netbox.get(
+                f"ipam/prefixes/{found[0]['id']}/available-ips", params={"limit": 1000}
+            ),
+        )
+        for entry in available:
+            address = ipaddress.ip_interface(entry["address"]).ip
+            if int(address) - int(network.network_address) > skipped:
+                return {"address": f"{address}/{network.prefixlen}", "prefix": prefix}
+        raise ValueError(f"No free address in '{prefix}' after the first {skipped}")
+
+    def create_ip_address(
+        self,
+        address: str,
+        description: str,
+        dns_name: str = "",
+        confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Create an address; mask and tenant come from its active prefix.
+
+        Raises:
+            ValueError: If the address is invalid or taken, or prefix or tenant is missing.
+        """
+        if "/" in address:
+            raise ValueError("Pass the address without mask, it comes from the prefix")
+        if not description.strip():
+            raise ValueError("A description is required")
+        host = ipaddress.IPv4Address(address)
+        found = self._active_prefixes({"contains": address})
+        if not found:
+            raise ValueError(f"No active prefix contains {address}")
+        prefix = max(found, key=lambda p: ipaddress.ip_network(p["prefix"]).prefixlen)
+        network = ipaddress.ip_network(prefix["prefix"])
+        if network.prefixlen < 31 and host in (
+            network.network_address,
+            network.broadcast_address,
+        ):
+            raise ValueError(f"{address} is the network or broadcast address of {network}")
+        tenant = prefix.get("tenant")
+        if not tenant:
+            raise ValueError(f"Prefix {network} has no tenant")
+
+        full = f"{address}/{network.prefixlen}"
+        self._check_address(full, {})
+        result = {
+            "address": full,
+            "prefix": prefix["prefix"],
+            "tenant": tenant["name"],
+            "description": description,
+            "dns_name": dns_name,
+        }
+        if not confirmed:
+            return {"confirmed": False, **result}
+        created = self.netbox.create(
+            "ipam/ip-addresses",
+            {
+                "address": full,
+                "tenant": tenant["id"],
+                "status": "active",
+                "description": description,
+                "dns_name": dns_name,
+            },
+        )
+        return {"confirmed": True, "id": created["id"], **result}
+
+    def create_next_free_ip_address(
+        self,
+        prefix: str,
+        description: str,
+        dns_name: str = "",
+        address: str | None = None,
+        confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Create the next free address of a prefix, but only the one the user has seen.
+
+        Raises:
+            ValueError: If the previewed address is not the next free one anymore.
+        """
+        free = self.get_next_free_ip_address(prefix)["address"]
+        if confirmed and address != free:
+            raise ValueError(
+                f"Nothing created: address '{address}' is not the next free one ({free}). "
+                "Show the user a new preview."
+            )
+        return self.create_ip_address(free.split("/")[0], description, dns_name, confirmed)
+
+    def _active_prefixes(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """Return active prefixes matching the filter."""
+        response = cast(
+            dict[str, Any],
+            self.netbox.get("ipam/prefixes", params={**params, "status": "active", "limit": 100}),
+        )
+        return response.get("results", [])
+
+    def _check_address(self, address: object, current: dict[str, Any]) -> None:
+        """
+        Require a valid address with mask that no other object in the same VRF uses.
+
+        Raises:
+            ValueError: If the mask is missing, the address is invalid or already taken.
+        """
+        old = current.get("address")
+        if not isinstance(address, str) or "/" not in address:
+            raise ValueError(
+                f"Address '{address}' has no subnet mask (current: {old or 'none'}). "
+                "Ask the user for the mask, e.g. /24."
+            )
+        host = str(ipaddress.ip_interface(address).ip)
+        response = cast(
+            dict[str, Any],
+            self.netbox.get("ipam/ip-addresses", params={"address": host, "limit": 50}),
+        )
+        vrf = (current.get("vrf") or {}).get("id")
+        for other in response.get("results", []):
+            if other["id"] != current.get("id") and (other.get("vrf") or {}).get("id") == vrf:
+                raise ValueError(f"Address {host} is already used by {other['address']}")
 
     def _get_endpoint_info(self, object_type: str) -> tuple[str, str | None]:
         """
