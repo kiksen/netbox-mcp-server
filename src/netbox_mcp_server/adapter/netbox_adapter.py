@@ -1100,12 +1100,16 @@ class NetboxAdapter(NetboxPort):
         return self.create_ip_address(free.split("/")[0], description, dns_name, confirmed)
 
     def _active_prefixes(self, params: dict[str, Any]) -> list[dict[str, Any]]:
-        """Return active prefixes matching the filter."""
+        """Return active prefixes matching the filter that may hold IP addresses."""
         response = cast(
             dict[str, Any],
             self.netbox.get("ipam/prefixes", params={**params, "status": "active", "limit": 100}),
         )
-        return response.get("results", [])
+        return [
+            prefix
+            for prefix in response.get("results", [])
+            if (prefix.get("role") or {}).get("slug") not in self.rules.ip.excluded_roles
+        ]
 
     def _check_address(self, address: object, current: dict[str, Any]) -> None:
         """

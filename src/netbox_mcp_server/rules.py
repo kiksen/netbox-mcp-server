@@ -58,6 +58,7 @@ class IpRules(_Strict):
 
     skip_first: int = Field(default=10, ge=0)
     skip_first_by_mask: dict[int, int] = Field(default_factory=dict)
+    excluded_roles: list[str] = Field(default_factory=list)
 
     def skipped(self, mask: int) -> int:
         """Return how many addresses stay free for a prefix length."""

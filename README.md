@@ -262,6 +262,7 @@ invalid values.
 | `[update."<object_type>"]` | `fields` | What `netbox_update_object` may change |
 | `[create."<object_type>"]` | `required`, `optional` | What `netbox_create_object` may create; not allowed for `ipam.ipaddress` |
 | `[ip]` | `skip_first` (default 10) | Addresses left free at the start of a prefix by the automatic choice |
+| `[ip]` | `excluded_roles` | Prefixes with these roles never hold IP addresses (default file: `site-summary`) |
 | `[ip.skip_first_by_mask]` | `"<mask>" = <number>` | Exceptions per prefix length |
 
 Example:
@@ -286,6 +287,46 @@ automatic choice finds none there; `netbox_create_ip_address` still works.
 
 `netbox_update_object` changes only the fields you send. IP addresses need a mask when changed
 and must not be used twice in the same VRF. The API token needs write permission.
+
+#### Examples for `[create]` and `[update]`
+
+One block per object type. The names are the `object_type` values of `netbox_get_objects`, the
+fields are those of the NetBox REST API.
+
+```toml
+# create: "required" must be given, "optional" may be given, anything else is refused
+[create."tenancy.tenant"]
+required = ["name", "slug"]
+optional = ["description"]
+
+[create."ipam.role"]
+required = ["name", "slug"]
+
+[create."ipam.vrf"]
+required = ["name"]
+optional = ["rd", "tenant", "description"]
+
+# update: only these fields may be changed
+[update."ipam.prefix"]
+fields = ["description", "status"]
+
+[update."ipam.vlan"]
+fields = ["name", "description"]
+
+[update."dcim.site"]
+fields = ["description"]
+```
+
+The matching tool calls, first without `confirmed` for the preview:
+
+```python
+netbox_create_object("tenancy.tenant", {"name": "Acme", "slug": "acme"}, confirmed=True)
+netbox_update_object("ipam.prefix", 5, {"description": "Office EG"}, confirmed=True)
+```
+
+References such as `tenant` or `scope_id` take the numeric ID. Only `ipam.ipaddress` has extra
+checks (mask, duplicates); everything else is validated by NetBox. `netbox_update_object` does
+not check VLAN names against `max_name_length`.
 
 ### Approval Before Writing (Note, Not Set Up)
 

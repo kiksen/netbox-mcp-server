@@ -87,3 +87,12 @@ def test_create_next_free_only_creates_the_previewed_address(
         "10.0.0.0/24", "x", address="10.0.0.11/24", confirmed=True
     )
     assert result["address"] == "10.0.0.11/24"
+
+
+def test_excluded_role_is_not_used(adapter: NetboxAdapter, mock_client: MagicMock) -> None:
+    """An active site summary never holds addresses."""
+    summary = {"id": 1, "prefix": "172.16.0.0/16", "role": {"slug": "site-summary"}}
+    mock_client.get.return_value = {"results": [summary]}
+    with pytest.raises(ValueError, match="No active prefix"):
+        adapter.create_ip_address("172.16.5.20", "x", confirmed=True)
+    mock_client.create.assert_not_called()

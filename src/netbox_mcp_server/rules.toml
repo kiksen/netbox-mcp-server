@@ -33,6 +33,8 @@ optional = ["description"]
 # IP-Adressen werden ueber eigene Tools angelegt, nicht ueber [create].
 [ip]
 skip_first = 10
+# Prefixe mit diesen Rollen werden fuer IP-Adressen nicht verwendet, auch wenn sie active sind.
+excluded_roles = ["site-summary"]
 
 [ip.skip_first_by_mask]
 "26" = 6
