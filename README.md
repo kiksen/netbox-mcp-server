@@ -12,29 +12,37 @@ This is a [Model Context Protocol](https://modelcontextprotocol.io/) server for 
 
 ## Tools
 
-### Read / Query Tools
+15 tools: 10 only read, 5 write. Writing tools change nothing without `confirmed=true`.
+Without it they return a preview.
 
-| Tool | Description |
-|------|-------------|
-| `netbox_get_objects` | Retrieves NetBox objects based on type and filters, with pagination and field projection |
-| `netbox_get_object_by_id` | Gets detailed information about a specific NetBox object by its ID |
-| `netbox_get_changelogs` | Retrieves change history records (audit trail) based on filters |
-| `netbox_search_objects` | Performs a global full-text search across multiple NetBox object types |
-| `netbox_get_site_summary_prefixes` | Returns all prefixes with IPAM role `site-summary` for a given site |
-| `netbox_get_next_available_prefix` | Finds the next free prefix of a given size within a container prefix |
-| `netbox_get_vlan_groups_for_site` | Lists all VLAN groups scoped to a specific site |
-| `netbox_get_vlans_for_site` | Returns all VLANs for a site, resolved via its VLAN group |
-| `netbox_check_vlan_id_in_vlan_group` | Checks whether a VLAN ID already exists in a given VLAN group |
+### Read
 
-### Write / Create Tools
+| Tool | Main parameters | What it does |
+|------|-----------------|--------------|
+| `netbox_get_objects` | `object_type`, `filters` | Lists objects of any supported type |
+| `netbox_get_object_by_id` | `object_type`, `object_id` | Gets one object |
+| `netbox_search_objects` | `query` | Full-text search across several types |
+| `netbox_get_changelogs` | `filters` | Change history |
+| `netbox_get_site_summary_prefixes` | `site` | Summary prefixes of a site |
+| `netbox_get_next_available_prefix` | `parent_prefix`, `site`, `prefix_length` | Next free subnet in a container |
+| `netbox_get_next_free_ip_address` | `prefix` | Next free IP of an active prefix |
+| `netbox_get_vlan_groups_for_site` | `site` | VLAN groups of a site |
+| `netbox_get_vlans_for_site` | `site` | VLANs in the site's VLAN group |
+| `netbox_check_vlan_id_in_vlan_group` | `vlan_group_id`, `vid` | Is this VLAN ID taken? |
 
-| Tool | Description |
-|------|-------------|
-| `netbox_create_vlan_prefix_batch` | Previews VLANs and prefixes, creates them with `confirmed=true` |
-| `netbox_create_object` | Creates one object of a type allowed in the rules file |
-| `netbox_update_object` | Changes allowed fields of one object |
-| `netbox_create_ip_address` | Creates a given IP address, mask and tenant from its prefix |
-| `netbox_create_next_free_ip_address` | Creates the next free IP address of a prefix |
+`site` accepts the name or the slug, upper or lower case.
+
+### Write
+
+| Tool | Main parameters | What it does |
+|------|-----------------|--------------|
+| `netbox_create_vlan_prefix_batch` | `site`, `entries` | VLANs with their prefixes; the preview validates them |
+| `netbox_create_ip_address` | `address` (no mask), `description` | Given IP; mask and tenant come from the prefix |
+| `netbox_create_next_free_ip_address` | `prefix`, `description` | Next free IP; confirming needs `address` from the preview |
+| `netbox_create_object` | `object_type`, `data` | One object of a type listed under `[create]` |
+| `netbox_update_object` | `object_type`, `object_id`, `changes` | Fields listed under `[update]` |
+
+There is no delete tool.
 
 > Note: the set of supported object types is explicitly defined and limited to the core NetBox objects, and won't work with object types from plugins.
 
@@ -234,35 +242,50 @@ The LLM will:
 4. Call `netbox_create_vlan_prefix_batch` without `confirmed` to show you a summary table
 5. Only after your explicit confirmation call it again with `confirmed=true`
 
-> **Rules enforced automatically:**
-> - Each prefix must have a role: `access` or `production`
-> - Production prefixes use VLAN IDs in the range 400–499
-> - VLAN names are derived from the description (max 15 characters)
-> - If the site has a tenant, it is automatically applied to both VLAN and prefix
-> - Duplicate VLAN IDs within the same VLAN group are detected and reported before creation
+> Roles, VLAN ranges and name length are enforced from the [rules file](#rules-file-rulestoml).
+> The site's tenant is applied to VLAN and prefix, and existing VLAN IDs are reported.
 
-### VLAN and Prefix Rules
+### Rules File (`rules.toml`)
 
-Allowed IPAM roles, their VLAN ranges, the categories (sub-types of a role such as lab), the maximum VLAN name length and the site summary role
-are defined in `src/netbox_mcp_server/rules.toml`. To use your own file, set
-`RULES_FILE=/path/to/rules.toml` (with Docker, mount the file into the container).
-The server enforces these rules and puts them into the tool descriptions. Restart the server
-and reconnect the client after a change. The roles must also exist in NetBox.
+Default: `src/netbox_mcp_server/rules.toml`. To use your own file, set
+`RULES_FILE=/path/to/rules.toml` in the environment or `.env` (with Docker, mount the file).
+The server enforces the rules and puts them into the tool descriptions. Restart the server and
+reconnect the client after a change. It does not start if the file has unknown keys or
+invalid values.
 
-### Changing Objects
+| Section | Keys | Meaning |
+|---------|------|---------|
+| `[site_summary]` | `role` | Role slug that marks summary prefixes (required) |
+| `[vlan]` | `max_name_length` | Longest allowed VLAN name (required) |
+| `[roles.<slug>]` | `vlan_range` (optional) | Allowed role, at least one; without a range any VLAN ID is fine |
+| `[categories.<name>]` | `role`, `vlan_range` (optional) | Sub-type of a role (e.g. lab); NetBox stores the role, the range replaces the role's |
+| `[update."<object_type>"]` | `fields` | What `netbox_update_object` may change |
+| `[create."<object_type>"]` | `required`, `optional` | What `netbox_create_object` may create; not allowed for `ipam.ipaddress` |
+| `[ip]` | `skip_first` (default 10) | Addresses left free at the start of a prefix by the automatic choice |
+| `[ip.skip_first_by_mask]` | `"<mask>" = <number>` | Exceptions per prefix length |
 
-`netbox_update_object` changes only the fields listed under `[update."<object_type>"]` in the
-rules file (default: `address` and `description` of IP addresses). Without `confirmed=True` it
-only returns the old and new values. IP addresses need a subnet mask. The API token needs
-write permission.
+Example:
 
-`netbox_create_object` works the same way for the types listed under `[create."<object_type>"]`
-(default: VLAN groups).
+```toml
+[roles.access]
+vlan_range = [900, 999]
 
-IP addresses have their own tools: `netbox_get_next_free_ip_address`,
-`netbox_create_ip_address` and `netbox_create_next_free_ip_address`. Mask and tenant come
-from the active prefix. `[ip]` in the rules file sets how many addresses at the start of a
-prefix the automatic choice leaves free.
+[categories.lab]
+role = "access"
+vlan_range = [651, 699]
+
+[update."ipam.prefix"]
+fields = ["description"]
+
+[ip.skip_first_by_mask]
+"26" = 6
+```
+
+Roles must also exist in NetBox. A `/29` has 6 usable addresses, so with `skip_first = 10` the
+automatic choice finds none there; `netbox_create_ip_address` still works.
+
+`netbox_update_object` changes only the fields you send. IP addresses need a mask when changed
+and must not be used twice in the same VRF. The API token needs write permission.
 
 ### Approval Before Writing (Note, Not Set Up)
 
