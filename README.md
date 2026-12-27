@@ -247,86 +247,133 @@ The LLM will:
 
 ### Rules File (`rules.toml`)
 
-Default: `src/netbox_mcp_server/rules.toml`. To use your own file, set
-`RULES_FILE=/path/to/rules.toml` in the environment or `.env` (with Docker, mount the file).
-The server enforces the rules and puts them into the tool descriptions. Restart the server and
-reconnect the client after a change. It does not start if the file has unknown keys or
-invalid values.
+The rules file defines what the server is allowed to do. The server reads it at startup,
+enforces it and puts most of it into the tool descriptions for the LLM.
 
-| Section | Keys | Meaning |
-|---------|------|---------|
-| `[site_summary]` | `role` | Role slug that marks summary prefixes (required) |
-| `[vlan]` | `max_name_length` | Longest allowed VLAN name (required) |
-| `[roles.<slug>]` | `vlan_range` (optional) | Allowed role, at least one; without a range any VLAN ID is fine |
-| `[categories.<name>]` | `role`, `vlan_range` (optional) | Sub-type of a role (e.g. lab); NetBox stores the role, the range replaces the role's |
-| `[update."<object_type>"]` | `fields` | What `netbox_update_object` may change |
-| `[create."<object_type>"]` | `required`, `optional` | What `netbox_create_object` may create; not allowed for `ipam.ipaddress` |
-| `[ip]` | `skip_first` (default 10) | Addresses left free at the start of a prefix by the automatic choice |
-| `[ip]` | `excluded_roles` | Prefixes with these roles never hold IP addresses (default file: `site-summary`) |
-| `[ip.skip_first_by_mask]` | `"<mask>" = <number>` | Exceptions per prefix length |
+- **Location:** `src/netbox_mcp_server/rules.toml`, or your own file via
+  `RULES_FILE=/path/to/rules.toml` (environment or `.env`; with Docker, mount the file).
+- **After a change:** restart the server and reconnect the client.
+- **Errors:** with unknown keys, wrong types or invalid ranges the server does not start.
+- **Your own file replaces the default completely.** Nothing is merged.
 
-Example:
+| Section | Required | If missing |
+|---------|----------|------------|
+| `[site_summary]`, `[vlan]`, at least one `[roles.<slug>]` | yes | server does not start |
+| `[categories.<name>]` | no | no categories |
+| `[update."<type>"]` | no | nothing may be changed |
+| `[create."<type>"]` | no | no generic creation |
+| `[ip]` | no | 10 addresses skipped, **no role excluded** |
+
+#### `[site_summary]`
 
 ```toml
-[roles.access]
-vlan_range = [900, 999]
-
-[categories.lab]
-role = "access"
-vlan_range = [651, 699]
-
-[update."ipam.prefix"]
-fields = ["description"]
-
-[ip.skip_first_by_mask]
-"26" = 6
+[site_summary]
+role = "site-summary"
 ```
 
-Roles must also exist in NetBox. A `/29` has 6 usable addresses, so with `skip_first = 10` the
-automatic choice finds none there; `netbox_create_ip_address` still works.
+`role` is the slug of the IPAM role that marks the summary prefix of a site.
+`netbox_get_site_summary_prefixes` searches for it. To search for free subnets inside a
+summary, the summary prefix needs the status `container`.
 
-`netbox_update_object` changes only the fields you send. IP addresses need a mask when changed
-and must not be used twice in the same VRF. The API token needs write permission.
-
-#### Examples for `[create]` and `[update]`
-
-One block per object type. The names are the `object_type` values of `netbox_get_objects`, the
-fields are those of the NetBox REST API.
+#### `[vlan]`
 
 ```toml
-# create: "required" must be given, "optional" may be given, anything else is refused
+[vlan]
+max_name_length = 15
+```
+
+Longest allowed VLAN name (1-64). Checked by `netbox_create_vlan_prefix_batch`.
+
+#### `[roles.<slug>]`
+
+```toml
+[roles.access]                # any VLAN ID
+
+[roles.production]
+vlan_range = [400, 499]       # only these VLAN IDs
+```
+
+Each block is a role that `netbox_create_vlan_prefix_batch` accepts. The slug must also exist
+in NetBox; the preview reports it if not. `vlan_range` is optional, inclusive, within 1-4094.
+
+#### `[categories.<name>]`
+
+```toml
+[categories.lab]
+role = "access"               # stored in NetBox
+vlan_range = [651, 699]       # replaces the range of the role
+```
+
+A sub-type of a role. NetBox only stores the role, not the category. `role` must be one of the
+`[roles]`. Without `vlan_range` the role's range applies. A category does not reserve its range:
+a plain `access` entry may still use VLAN 660 unless `access` has its own range.
+
+#### `[update."<object_type>"]`
+
+```toml
+[update."ipam.ipaddress"]
+fields = ["address", "description"]
+
+[update."ipam.prefix"]
+fields = ["description", "status"]
+```
+
+What `netbox_update_object` may change. Only the fields you send are changed, an empty string
+clears a field. A changed IP `address` needs a mask and must not be used twice in the same VRF.
+
+#### `[create."<object_type>"]`
+
+```toml
 [create."tenancy.tenant"]
 required = ["name", "slug"]
 optional = ["description"]
 
-[create."ipam.role"]
-required = ["name", "slug"]
-
 [create."ipam.vrf"]
 required = ["name"]
 optional = ["rd", "tenant", "description"]
-
-# update: only these fields may be changed
-[update."ipam.prefix"]
-fields = ["description", "status"]
-
-[update."ipam.vlan"]
-fields = ["name", "description"]
-
-[update."dcim.site"]
-fields = ["description"]
 ```
 
-The matching tool calls, first without `confirmed` for the preview:
+What `netbox_create_object` may create. `required` fields must have a value, `optional` fields
+may be given, all others are refused. `ipam.ipaddress` is not allowed here, it has its own tools.
 
-```python
-netbox_create_object("tenancy.tenant", {"name": "Acme", "slug": "acme"}, confirmed=True)
-netbox_update_object("ipam.prefix", 5, {"description": "Office EG"}, confirmed=True)
+The names in `[update]` and `[create]` are the `object_type` values of `netbox_get_objects`, the
+fields are those of the NetBox REST API. References such as `tenant` or `scope_id` take the
+numeric ID. Values are validated by NetBox. `netbox_update_object` does not apply
+`max_name_length` to VLAN names.
+
+#### `[ip]`
+
+```toml
+[ip]
+skip_first = 10
+excluded_roles = ["site-summary"]
+
+[ip.skip_first_by_mask]
+"26" = 6
+"27" = 6
+"28" = 6
 ```
 
-References such as `tenant` or `scope_id` take the numeric ID. Only `ipam.ipaddress` has extra
-checks (mask, duplicates); everything else is validated by NetBox. `netbox_update_object` does
-not check VLAN names against `max_name_length`.
+| Key | Meaning |
+|-----|---------|
+| `skip_first` | How many addresses at the start of a prefix the automatic choice leaves free (default 10) |
+| `skip_first_by_mask` | Exceptions per prefix length; the key is the mask in quotes |
+| `excluded_roles` | Active prefixes with these roles are never used for IP addresses |
+
+With `skip_first = 10`, the first suggestion in an empty `10.0.0.0/24` is `10.0.0.11`; in a
+`/26` with the exception above it is the 7th address. If nothing is left (a `/29` has only 6
+usable addresses), the automatic choice aborts.
+
+`skip_first` only affects `netbox_get_next_free_ip_address` and
+`netbox_create_next_free_ip_address`. `netbox_create_ip_address` accepts any address you give,
+e.g. `.1` for a gateway. `excluded_roles` applies to all three.
+
+Fixed behaviour of the IP tools, not configurable:
+
+- IPv4 only, the prefix must have the status `active`
+- mask and tenant come from the prefix (the smallest one that contains the address)
+- creating aborts without a tenant, for a used address, or for network/broadcast address
+- a description is required
 
 ### Approval Before Writing (Note, Not Set Up)
 
