@@ -70,8 +70,11 @@ mcp = FastMCP("NetBox", instructions=CONST.INSTRUCTIONS, lifespan=server_lifespa
                 Lookup suffixes: n, ic, nic, isw, nisw, iew, niew, ie, nie,
                                  empty, regex, iregex, lt, lte, gt, gte, in
 
+                Names typed by the user may differ in upper/lower case. Use 'name__ie'
+                (exact, case-insensitive) or 'name__ic' (contains) instead of 'name'.
+
                 Two-step pattern for cross-relationship queries:
-                  sites = netbox_get_objects('dcim.site', {'name': 'NYC'})
+                  sites = netbox_get_objects('dcim.site', {'name__ie': 'nyc'})
                   netbox_get_objects('dcim.device', {'site_id': sites[0]['id']})
 
         fields: Optional list of specific fields to return
@@ -325,13 +328,14 @@ def netbox_search_objects(
 
     Args:
         parent_prefix: CIDR notation of the container prefix (e.g. "10.0.0.0/16")
-        site: Site name or slug to narrow the search (e.g. "Bonn" or "bonn")
+        site: Site name or slug, case-insensitive (e.g. "Bonn" or "bonn")
         prefix_length: Desired prefix length (e.g. 26 for a /26)
 
     Returns:
         Dict with:
           - next_available_prefix: CIDR of the first available subnet (e.g. "10.0.1.128/26")
-          - container: Info about the container prefix (id, prefix, site, status)
+          - container: Info about the container prefix (id, prefix, site, status);
+                       site holds the slug and, if available, id and name
           - available_block: The free block from which the subnet was carved
     """,
 )
@@ -339,7 +343,9 @@ def netbox_get_next_available_prefix(
     parent_prefix: Annotated[
         str, Field(description="CIDR of the container prefix, e.g. '10.0.0.0/16'")
     ],
-    site: Annotated[str, Field(description="Site name or slug, e.g. 'Bonn' or 'bonn'")],
+    site: Annotated[
+        str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
+    ],
     prefix_length: Annotated[
         int, Field(description="Desired prefix length (1-128), e.g. 26 for /26")
     ],
@@ -357,7 +363,7 @@ def netbox_get_next_available_prefix(
     to document the overall IP address space allocated to that site.
 
     Args:
-        site: Site name or slug (e.g. "Berlin" or "berlin")
+        site: Site name or slug, case-insensitive (e.g. "Berlin" or "berlin")
         fields: Optional list of specific fields to return to minimize token usage.
                 - None or [] = returns all fields
                 - ['prefix', 'description', 'status'] = returns only specified fields
@@ -394,7 +400,7 @@ def netbox_get_site_summary_prefixes(
     Get all VLAN groups scoped to a specific site.
 
     Args:
-        site_slug: The slug of the site (e.g. "bonn")
+        site: Site name or slug, case-insensitive (e.g. "Bonn" or "bonn")
         fields: Optional list of specific fields to return to minimize token usage.
                 - None or [] = returns all fields
                 - ['id', 'name', 'slug'] = returns only specified fields
@@ -411,7 +417,9 @@ def netbox_get_site_summary_prefixes(
     """,
 )
 def netbox_get_vlan_groups_for_site(
-    site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
+    site: Annotated[
+        str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
+    ],
     fields: list[str] | None = None,
     ctx: Context = CurrentContext(),
 ) -> dict[str, Any] | list[dict[str, Any]]:
@@ -419,7 +427,7 @@ def netbox_get_vlan_groups_for_site(
     Get all VLAN groups scoped to a specific site.
     """
     nb = get_adapter(ctx)
-    return nb.get_vlan_groups_for_site(site_slug, fields)
+    return nb.get_vlan_groups_for_site(site, fields)
 
 
 @mcp.tool(
@@ -427,7 +435,7 @@ def netbox_get_vlan_groups_for_site(
     Get all VLANs for a specific site by resolving the site's VLAN group.
 
     Args:
-        site_slug: The slug of the site (e.g. "bonn")
+        site: Site name or slug, case-insensitive (e.g. "Bonn" or "bonn")
 
     Returns:
         Dict with:
@@ -437,14 +445,16 @@ def netbox_get_vlan_groups_for_site(
     """,
 )
 def netbox_get_vlans_for_site(
-    site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
+    site: Annotated[
+        str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
+    ],
     ctx: Context = CurrentContext(),
 ) -> dict[str, Any]:
     """
     Get all VLANs for a specific site by resolving the site's VLAN group.
     """
     nb = get_adapter(ctx)
-    return nb.get_vlans_for_site(site_slug)
+    return nb.get_vlans_for_site(site)
 
 
 @mcp.tool(
@@ -492,7 +502,7 @@ def netbox_check_vlan_id_in_vlan_group(
     - If a vlan description or a vlan name is already used, ask the user to decide whether to overwrite.
 
     Args:
-        site_slug: Slug of the target site (e.g. "bonn")
+        site: Name or slug of the target site, case-insensitive (e.g. "Bonn")
         entries: List of planned entries, each with:
                  - vlan_id: The VLAN ID (1-4094)
                  - prefix: The prefix in CIDR notation (e.g. "10.200.1.0/24")
@@ -510,7 +520,9 @@ def netbox_check_vlan_id_in_vlan_group(
     """,
 )
 def netbox_review_vlan_prefix_plan(
-    site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
+    site: Annotated[
+        str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
+    ],
     entries: Annotated[
         list[dict[str, Any]],
         Field(
@@ -523,7 +535,7 @@ def netbox_review_vlan_prefix_plan(
     Present a plan of VLANs and prefixes for user confirmation before creation.
     """
     nb = get_adapter(ctx)
-    return nb.review_vlan_prefix_plan(site_slug, entries)
+    return nb.review_vlan_prefix_plan(site, entries)
 
 
 @mcp.tool(
@@ -546,7 +558,7 @@ def netbox_review_vlan_prefix_plan(
     If the site has a tenant, the tenant is automatically applied to both VLAN and prefix.
 
     Args:
-        site_slug: Slug of the target site (e.g. "bonn")
+        site: Name or slug of the target site, case-insensitive (e.g. "Bonn")
         entries: List of entries to create, each with:
                  - vlan_id: The VLAN ID (1-4094)
                  - prefix: The prefix in CIDR notation (e.g. "10.200.0.0/28")
@@ -565,7 +577,9 @@ def netbox_review_vlan_prefix_plan(
     """,
 )
 def netbox_create_vlan_prefix_batch(
-    site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
+    site: Annotated[
+        str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
+    ],
     entries: Annotated[
         list[dict[str, Any]],
         Field(
@@ -588,7 +602,7 @@ def netbox_create_vlan_prefix_batch(
     Create VLANs and prefixes in NetBox after user confirmation.
     """
     nb = get_adapter(ctx)
-    return nb.create_vlan_prefix_batch(site_slug, entries, confirmed, overwrite_existing_vlans)
+    return nb.create_vlan_prefix_batch(site, entries, confirmed, overwrite_existing_vlans)
 
 
 def main() -> None:

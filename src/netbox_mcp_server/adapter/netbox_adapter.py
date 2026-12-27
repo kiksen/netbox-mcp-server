@@ -1,8 +1,9 @@
 import ipaddress
+import re
 from dataclasses import dataclass
-from typing import Annotated, Any, cast
+from typing import Any, cast
 
-from pydantic import Field
+import requests
 
 from netbox_mcp_server import constants as CONST
 from netbox_mcp_server.client.netbox_client import NetBoxRestClient
@@ -78,8 +79,8 @@ class NetboxAdapter(NetboxPort):
         filters: dict[str, Any],
         fields: list[str] | None = None,
         brief: bool = False,
-        limit: Annotated[int, Field(default=5, ge=1, le=100)] = 5,
-        offset: Annotated[int, Field(default=0, ge=0)] = 0,
+        limit: int = 5,
+        offset: int = 0,
         ordering: str | list[str] | None = None,
     ) -> dict[str, Any] | list[dict[str, Any]]:
         """
@@ -236,7 +237,7 @@ class NetboxAdapter(NetboxPort):
         query: str,
         object_types: list[str] | None = None,
         fields: list[str] | None = None,
-        limit: Annotated[int, Field(default=5, ge=1, le=100)] = 5,
+        limit: int = 5,
     ) -> dict[str, list[dict[str, Any]]]:
         """
         Perform global search across NetBox infrastructure.
@@ -277,31 +278,98 @@ class NetboxAdapter(NetboxPort):
 
         return results
 
+    @staticmethod
+    def _slug_form(site: str) -> str:
+        """Turn user input into the usual slug spelling (lowercase, hyphens)."""
+        return re.sub(r"\s+", "-", site.strip().lower())
+
+    def _find_sites(self, lookup: str, value: str) -> list[dict[str, Any]]:
+        """Return up to ten sites matching a single NetBox site filter."""
+        response = cast(
+            dict[str, Any],
+            self.netbox.get("dcim/sites", params={lookup: value, "limit": 10}),
+        )
+        return response.get("results", [])
+
+    def _resolve_site(self, site: str) -> dict[str, Any]:
+        """
+        Resolve a site name or slug to exactly one NetBox site object.
+
+        Tries the slug first, then the case-insensitive name.
+
+        Raises:
+            ValueError: If no or several sites match; lists the candidates and never picks one.
+        """
+        name = site.strip()
+        if not name:
+            raise ValueError("Site must not be empty")
+
+        matches = self._find_sites("slug", self._slug_form(name)) or self._find_sites(
+            "name__ie", name
+        )
+        if len(matches) == 1:
+            return matches[0]
+
+        candidates = matches or self._find_sites("name__ic", name) or self._find_sites("q", name)
+        if not candidates:
+            raise ValueError(f"No site found for '{site}'")
+        listed = ", ".join(f"{c['name']} (slug: {c['slug']})" for c in candidates)
+        problem = "is ambiguous" if matches else "was not found"
+        raise ValueError(
+            f"Site '{site}' {problem}. Candidates: {listed}. "
+            "Ask the user which site is meant and call again with its slug."
+        )
+
+    def _get_site_prefixes(
+        self, site: str, params: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """
+        Query ipam/prefixes for a site, resolving the site only if the direct query fails.
+
+        Returns:
+            Tuple of the paginated response and the site reference. The reference holds only
+            'slug' if the site did not have to be resolved.
+        """
+        slug = self._slug_form(site)
+        error: requests.HTTPError | None = None
+        response: dict[str, Any] = {}
+        try:
+            response = cast(
+                dict[str, Any],
+                self.netbox.get("ipam/prefixes", params={**params, "site": slug}),
+            )
+        except requests.HTTPError as err:
+            if err.response is None or err.response.status_code != 400:
+                raise
+            error = err
+        if response.get("count") or response.get("results"):
+            return response, {"slug": slug}
+
+        resolved = self._resolve_site(site)
+        site_ref = {key: resolved[key] for key in ("id", "name", "slug")}
+        if resolved["slug"] == slug:
+            if error:
+                raise error
+            return response, site_ref
+
+        response = cast(
+            dict[str, Any],
+            self.netbox.get("ipam/prefixes", params={**params, "site": resolved["slug"]}),
+        )
+        return response, site_ref
+
     def get_next_available_prefix(
         self,
-        parent_prefix: Annotated[
-            str, Field(description="CIDR of the container prefix, e.g. '10.0.0.0/16'")
-        ],
-        site: Annotated[str, Field(description="Site name or slug, e.g. 'Bonn' or 'bonn'")],
-        prefix_length: Annotated[
-            int, Field(description="Desired prefix length (1-128), e.g. 26 for /26")
-        ],
+        parent_prefix: str,
+        site: str,
+        prefix_length: int,
     ) -> dict[str, Any]:
         if not (1 <= prefix_length <= 128):
             raise ValueError(f"prefix_length must be between 1 and 128, got {prefix_length}")
 
         # Step 1: Find the container prefix
-        response = cast(
-            dict[str, Any],
-            self.netbox.get(
-                "ipam/prefixes",
-                params={
-                    "prefix": parent_prefix,
-                    "site": site,
-                    "status": "container",
-                    "limit": 1,
-                },
-            ),
+        response, site_ref = self._get_site_prefixes(
+            site, {"prefix": parent_prefix, "status": "container", "limit": 1}
         )
         results = response.get("results", [])
         if not results:
@@ -310,6 +378,14 @@ class NetboxAdapter(NetboxPort):
             )
         container = results[0]
         container_id = container["id"]
+        # Take id and name from the nested site object (scope since NetBox 4.2)
+        nested = (
+            container.get("scope")
+            if container.get("scope_type") == "dcim.site"
+            else container.get("site")
+        )
+        if nested:
+            site_ref.update({k: nested[k] for k in ("id", "name", "slug") if k in nested})
         container_network = ipaddress.ip_network(container["prefix"], strict=False)
 
         # Step 2: Validate requested prefix length
@@ -339,7 +415,7 @@ class NetboxAdapter(NetboxPort):
                     "container": {
                         "id": container_id,
                         "prefix": container["prefix"],
-                        "site": site,
+                        "site": site_ref,
                         "status": container.get("status", {}).get("value", "container"),
                     },
                     "available_block": block["prefix"],
@@ -352,16 +428,15 @@ class NetboxAdapter(NetboxPort):
 
     def get_site_summary_prefixes(
         self,
-        site: Annotated[str, Field(description="Site name or slug, e.g. 'Berlin' or 'berlin'")],
+        site: str,
         fields: list[str] | None = None,
-        limit: Annotated[int, Field(default=100, ge=1, le=1000)] = 100,
-        offset: Annotated[int, Field(default=0, ge=0)] = 0,
+        limit: int = 100,
+        offset: int = 0,
     ) -> dict[str, Any] | list[dict[str, Any]]:
         """
         Get all prefixes with IPAM role 'site-summary' for a specific site.
         """
         params: dict[str, Any] = {
-            "site": site,
             "role": "site-summary",
             "limit": limit,
             "offset": offset,
@@ -370,25 +445,20 @@ class NetboxAdapter(NetboxPort):
         if fields:
             params["fields"] = ",".join(fields)
 
-        return self.netbox.get("ipam/prefixes", params=params)
+        response, _ = self._get_site_prefixes(site, params)
+        return response
 
     def get_vlan_groups_for_site(
         self,
-        site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
+        site: str,
         fields: list[str] | None = None,
     ) -> dict[str, Any] | list[dict[str, Any]]:
         """
         Get all VLAN groups scoped to a specific site.
         """
-        # Step 1: resolve site slug -> site id
-        site_response = cast(
-            dict[str, Any],
-            self.netbox.get("dcim/sites", params={"slug": site_slug, "limit": 1}),
-        )
-        site_results = site_response.get("results", [])
-        if not site_results:
-            raise ValueError(f"No site found with slug '{site_slug}'")
-        site_id = site_results[0]["id"]
+        # Step 1: resolve site name or slug -> site id
+        site_obj = self._resolve_site(site)
+        site_id = site_obj["id"]
 
         # Step 2: fetch VLAN groups scoped to this site
         params: dict[str, Any] = {
@@ -402,20 +472,14 @@ class NetboxAdapter(NetboxPort):
 
     def get_vlans_for_site(
         self,
-        site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
+        site: str,
     ) -> dict[str, Any]:
         """
         Get all VLANs for a specific site by resolving the site's VLAN group.
         """
-        # Step 1: resolve site slug -> site id
-        site_response = cast(
-            dict[str, Any],
-            self.netbox.get("dcim/sites", params={"slug": site_slug, "limit": 1}),
-        )
-        site_results = site_response.get("results", [])
-        if not site_results:
-            raise ValueError(f"No site found with slug '{site_slug}'")
-        site_id = site_results[0]["id"]
+        # Step 1: resolve site name or slug -> site id
+        site_obj = self._resolve_site(site)
+        site_id = site_obj["id"]
 
         # Step 2: fetch VLAN group scoped to this site
         group_response = cast(
@@ -427,7 +491,7 @@ class NetboxAdapter(NetboxPort):
         )
         group_results = group_response.get("results", [])
         if not group_results:
-            raise ValueError(f"No VLAN group found for site '{site_slug}'")
+            raise ValueError(f"No VLAN group found for site '{site}'")
         vlan_group = group_results[0]
 
         # Step 3: fetch all VLANs in this group, only id/vid/name
@@ -463,8 +527,8 @@ class NetboxAdapter(NetboxPort):
 
     def check_vlan_id_in_vlan_group(
         self,
-        vlan_group_id: Annotated[int, Field(description="Numeric ID of the VLAN group")],
-        vid: Annotated[int, Field(description="VLAN ID to check (1-4094)", ge=1, le=4094)],
+        vlan_group_id: int,
+        vid: int,
     ) -> dict[str, Any]:
         """
         Check whether a VLAN ID already exists within a specific VLAN group.
@@ -484,33 +548,21 @@ class NetboxAdapter(NetboxPort):
 
     def review_vlan_prefix_plan(
         self,
-        site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
-        entries: Annotated[
-            list[dict[str, Any]],
-            Field(
-                description="List of dicts with keys: vlan_id (int), prefix (str), role (str), description (str)"
-            ),
-        ],
+        site: str,
+        entries: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """
         Present a plan of VLANs and prefixes for user confirmation before creation.
         """
         # Step 1: Resolve site
-        site_response = cast(
-            dict[str, Any],
-            self.netbox.get("dcim/sites", params={"slug": site_slug, "limit": 1}),
-        )
-        site_results = site_response.get("results", [])
-        if not site_results:
-            raise ValueError(f"No site found with slug '{site_slug}'")
+        site_obj = self._resolve_site(site)
 
-        site = site_results[0]
-        site_id = site["id"]
+        site_id = site_obj["id"]
         site_info: dict[str, Any] = {
             "id": site_id,
-            "name": site["name"],
-            "slug": site["slug"],
-            "tenant": (site.get("tenant", {}).get("name") if site.get("tenant") else None),
+            "name": site_obj["name"],
+            "slug": site_obj["slug"],
+            "tenant": (site_obj.get("tenant", {}).get("name") if site_obj.get("tenant") else None),
         }
 
         # Step 2: Resolve VLAN group for site
@@ -705,25 +757,10 @@ class NetboxAdapter(NetboxPort):
 
     def create_vlan_prefix_batch(
         self,
-        site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
-        entries: Annotated[
-            list[dict[str, Any]],
-            Field(
-                description="List of dicts with keys: vlan_id (int), prefix (str), role (str), description (str), vlan_name (str, optional)"
-            ),
-        ],
-        confirmed: Annotated[
-            bool,
-            Field(
-                description="Must be True - only set after user has explicitly approved the plan"
-            ),
-        ],
-        overwrite_existing_vlans: Annotated[
-            bool,
-            Field(
-                description="If True, existing VLANs are reused and updated. Only set after user confirmed overwrite."
-            ),
-        ] = False,
+        site: str,
+        entries: list[dict[str, Any]],
+        confirmed: bool,
+        overwrite_existing_vlans: bool = False,
     ) -> dict[str, Any]:
         """
         Create VLANs and prefixes in NetBox after user confirmation.
@@ -736,16 +773,9 @@ class NetboxAdapter(NetboxPort):
             )
 
         # Step 1: Resolve site
-        site_response = cast(
-            dict[str, Any],
-            self.netbox.get("dcim/sites", params={"slug": site_slug, "limit": 1}),
-        )
-        site_results = site_response.get("results", [])
-        if not site_results:
-            raise ValueError(f"No site found with slug '{site_slug}'")
-        site = site_results[0]
-        site_id = site["id"]
-        tenant_id = site.get("tenant", {}).get("id") if site.get("tenant") else None
+        site_obj = self._resolve_site(site)
+        site_id = site_obj["id"]
+        tenant_id = site_obj.get("tenant", {}).get("id") if site_obj.get("tenant") else None
 
         # Step 2: Resolve VLAN group for site
         vlan_group_response = cast(
@@ -757,7 +787,7 @@ class NetboxAdapter(NetboxPort):
         )
         vlan_group_results = vlan_group_response.get("results", [])
         if not vlan_group_results:
-            raise ValueError(f"No VLAN group found scoped to site '{site_slug}'")
+            raise ValueError(f"No VLAN group found scoped to site '{site}'")
         vlan_group_id = vlan_group_results[0]["id"]
 
         # Step 3: Pre-resolve all unique role slugs to IDs

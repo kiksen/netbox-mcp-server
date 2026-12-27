@@ -39,7 +39,9 @@ class NetboxPort(Protocol):
         parent_prefix: Annotated[
             str, Field(description="CIDR of the container prefix, e.g. '10.0.0.0/16'")
         ],
-        site: Annotated[str, Field(description="Site name or slug, e.g. 'Bonn' or 'bonn'")],
+        site: Annotated[
+            str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
+        ],
         prefix_length: Annotated[
             int, Field(description="Desired prefix length (1-128), e.g. 26 for /26")
         ],
@@ -55,13 +57,17 @@ class NetboxPort(Protocol):
 
     def get_vlan_groups_for_site(
         self,
-        site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
+        site: Annotated[
+            str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
+        ],
         fields: list[str] | None = None,
     ) -> dict[str, Any] | list[dict[str, Any]]: ...
 
     def get_vlans_for_site(
         self,
-        site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
+        site: Annotated[
+            str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
+        ],
     ) -> dict[str, Any]: ...
 
     def check_vlan_id_in_vlan_group(
@@ -72,7 +78,9 @@ class NetboxPort(Protocol):
 
     def review_vlan_prefix_plan(
         self,
-        site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
+        site: Annotated[
+            str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
+        ],
         entries: Annotated[
             list[dict[str, Any]],
             Field(
@@ -83,7 +91,9 @@ class NetboxPort(Protocol):
 
     def create_vlan_prefix_batch(
         self,
-        site_slug: Annotated[str, Field(description="Site slug, e.g. 'bonn'")],
+        site: Annotated[
+            str, Field(description="Site name or slug as the user wrote it, e.g. 'Bonn' or 'bonn'")
+        ],
         entries: Annotated[
             list[dict[str, Any]],
             Field(

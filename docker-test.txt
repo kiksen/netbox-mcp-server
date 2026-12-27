@@ -1,0 +1,9 @@
+docker run --rm \
+  -e NETBOX_URL=http://localhost:9000 \
+  -e NETBOX_TOKEN=c00ae53874b57c4dda8123a2a0d81f677cbe406c \
+  -e MCP_TOKEN=c00232323353874basdfa8123a2a0d81f677cbe4AAB06c \
+  -e TRANSPORT=http \
+  -e HOST=0.0.0.0 \
+  -e PORT=8000 \
+  -p 8000:8000 \
+  netbox-mcp-server:latest
