@@ -37,6 +37,7 @@ Without it they return a preview.
 | Tool | Main parameters | What it does |
 |------|-----------------|--------------|
 | `netbox_create_vlan_prefix_batch` | `site`, `entries` | VLANs with their prefixes; the preview validates them |
+| `netbox_create_site_summary` | `site`, `prefix` | Summary container of a site; role, status and tenant are set for you |
 | `netbox_create_ip_address` | `address` (no mask), `description` | Given IP; mask and tenant come from the prefix |
 | `netbox_create_next_free_ip_address` | `prefix`, `description` | Next free IP; confirming needs `address` from the preview |
 | `netbox_create_object` | `object_type`, `data` | One object of a type listed under `[create]` |
@@ -275,6 +276,9 @@ role = "site-summary"
 `netbox_get_site_summary_prefixes` searches for it. To search for free subnets inside a
 summary, the summary prefix needs the status `container`.
 
+`netbox_create_site_summary` creates such a prefix. It refuses a prefix that already exists
+or overlaps another site summary.
+
 #### `[vlan]`
 
 ```toml
@@ -312,7 +316,11 @@ a plain `access` entry may still use VLAN 660 unless `access` has its own range.
 
 ```toml
 [update."ipam.ipaddress"]
-fields = ["address", "description"]
+fields = ["address", "description", "assigned_object_type", "assigned_object_id"]
+
+[update."dcim.device"]
+description = "primary_ip4 is the ID of an IP address assigned to an interface of the device."
+fields = ["primary_ip4"]
 
 [update."ipam.prefix"]
 fields = ["description", "status"]
@@ -337,9 +345,16 @@ What `netbox_create_object` may create. `required` fields must have a value, `op
 may be given, all others are refused. `ipam.ipaddress` is not allowed here, it has its own tools.
 
 The names in `[update]` and `[create]` are the `object_type` values of `netbox_get_objects`, the
-fields are those of the NetBox REST API. References such as `tenant` or `scope_id` take the
+fields are those of the NetBox REST API.
+The optional `description` of a block is shown to the LLM below the type: say what the change is
+for and which values the fields expect. References such as `tenant` or `scope_id` take the
 numeric ID. Values are validated by NetBox. `netbox_update_object` does not apply
 `max_name_length` to VLAN names.
+
+To set the primary IP of a device, the server needs the two `[update]` blocks for
+`ipam.ipaddress` and `dcim.device` above: assign the address to an interface of the device,
+then set `primary_ip4`. The default rules also allow creating `dcim.interface`. With these
+fields an address can be moved away from another device; the preview shows the old value.
 
 #### `[ip]`
 

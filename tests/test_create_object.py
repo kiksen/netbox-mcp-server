@@ -38,3 +38,11 @@ def test_refused_data(
     with pytest.raises(ValueError, match=r".+"):
         adapter.create_object(object_type, data, confirmed=True)
     mock_client.create.assert_not_called()
+
+
+def test_interface_may_be_created(adapter: NetboxAdapter, mock_client: MagicMock) -> None:
+    """The default rules allow interfaces, which are needed for a primary IP."""
+    data = {"device": 1, "name": "Vlan10", "type": "virtual"}
+    mock_client.create.return_value = {"id": 13, "display": "Vlan10"}
+    adapter.create_object("dcim.interface", data, confirmed=True)
+    mock_client.create.assert_called_once_with("dcim/interfaces", data)

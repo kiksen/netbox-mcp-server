@@ -453,6 +453,88 @@ class NetboxAdapter(NetboxPort):
         response, _ = self._get_site_prefixes(site, params)
         return response
 
+    def create_site_summary(
+        self,
+        site: str,
+        prefix: str,
+        description: str = "",
+        confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Create a site summary container; without confirmation only preview.
+
+        Args:
+            site: Name or slug of the site.
+            prefix: Summary prefix in CIDR notation without host bits.
+            description: Optional description.
+            confirmed: False returns the preview, True creates.
+
+        Returns:
+            The data of the summary, with its ID once created.
+
+        Raises:
+            ValueError: If the prefix is invalid, exists already or overlaps another summary,
+                or the site or role is unknown.
+        """
+        network = ipaddress.ip_network(prefix.strip())
+        site_obj = self._resolve_site(site)
+        slug = self.rules.site_summary.role
+        roles = cast(dict[str, Any], self.netbox.get("ipam/roles", params={"slug": slug}))
+        if not roles.get("results"):
+            raise ValueError(f"IPAM role '{slug}' does not exist in NetBox")
+        self._check_summary_is_free(network)
+
+        tenant = site_obj.get("tenant")
+        result = {
+            "prefix": str(network),
+            "site": site_obj["name"],
+            "tenant": tenant["name"] if tenant else None,
+            "role": slug,
+            "status": "container",
+            "description": description,
+        }
+        if not confirmed:
+            return {"confirmed": False, **result}
+        payload: dict[str, Any] = {
+            "prefix": str(network),
+            "scope_type": "dcim.site",
+            "scope_id": site_obj["id"],
+            "role": roles["results"][0]["id"],
+            "status": "container",
+            "description": description,
+        }
+        if tenant:
+            payload["tenant"] = tenant["id"]
+        created = self.netbox.create("ipam/prefixes", payload)
+        return {"confirmed": True, "id": created["id"], **result}
+
+    def _check_summary_is_free(
+        self, network: ipaddress.IPv4Network | ipaddress.IPv6Network
+    ) -> None:
+        """
+        Require that the prefix is new and overlaps no existing site summary.
+
+        Raises:
+            ValueError: If the prefix exists or overlaps a site summary.
+        """
+        same = cast(
+            dict[str, Any],
+            self.netbox.get("ipam/prefixes", params={"prefix": str(network), "limit": 1}),
+        )
+        if same.get("results"):
+            raise ValueError(f"Prefix {network} already exists")
+        summaries = cast(
+            dict[str, Any],
+            self.netbox.get(
+                "ipam/prefixes",
+                params={"role": self.rules.site_summary.role, "limit": 1000},
+            ),
+        )
+        for summary in summaries.get("results", []):
+            other = ipaddress.ip_network(summary["prefix"])
+            if network.overlaps(other):
+                raise ValueError(f"Prefix {network} overlaps the site summary {other}")
+
     def get_vlan_groups_for_site(
         self,
         site: str,

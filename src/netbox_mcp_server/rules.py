@@ -44,6 +44,7 @@ class UpdateRule(_Strict):
     """Which fields of one object type may be changed."""
 
     fields: list[str] = Field(min_length=1)
+    description: str = ""
 
 
 class CreateRule(_Strict):
@@ -51,6 +52,7 @@ class CreateRule(_Strict):
 
     required: list[str] = Field(min_length=1)
     optional: list[str] = Field(default_factory=list)
+    description: str = ""
 
 
 class IpRules(_Strict):
@@ -75,6 +77,12 @@ class VlanRules(_Strict):
     """Rules that apply to every VLAN."""
 
     max_name_length: int = Field(ge=1, le=64)
+
+
+def _explained(line: str, description: str) -> str:
+    """Append the description of a rule, indented below its line."""
+    text = [f"    {part.strip()}" for part in description.strip().splitlines()]
+    return "\n".join([line, *text])
 
 
 class Rules(_Strict):
@@ -142,7 +150,8 @@ class Rules(_Strict):
         """Render the changeable fields as text for the LLM."""
         lines = ["Changeable object types and fields:"]
         for object_type, rule in self.update.items():
-            lines.append(f"- {object_type}: {', '.join(rule.fields)}")
+            line = f"- {object_type}: {', '.join(rule.fields)}"
+            lines.append(_explained(line, rule.description))
         return "\n".join(lines) if self.update else "No object type may be changed."
 
     def describe_creates(self) -> str:
@@ -150,7 +159,8 @@ class Rules(_Strict):
         lines = ["Creatable object types and fields:"]
         for object_type, rule in self.create.items():
             optional = f"; optional: {', '.join(rule.optional)}" if rule.optional else ""
-            lines.append(f"- {object_type}: required: {', '.join(rule.required)}{optional}")
+            line = f"- {object_type}: required: {', '.join(rule.required)}{optional}"
+            lines.append(_explained(line, rule.description))
         return "\n".join(lines) if self.create else "No object type may be created."
 
     def describe(self) -> str:

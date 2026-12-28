@@ -62,3 +62,27 @@ def test_duplicate_address_is_refused(adapter: NetboxAdapter, mock_client: Magic
     with pytest.raises(ValueError, match="already used"):
         adapter.update_object("ipam.ipaddress", 42, {"address": "10.0.1.20/24"}, confirmed=True)
     mock_client.update.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("object_type", "endpoint", "changes"),
+    [
+        (
+            "ipam.ipaddress",
+            "ipam/ip-addresses",
+            {"assigned_object_type": "dcim.interface", "assigned_object_id": 13},
+        ),
+        ("dcim.device", "dcim/devices", {"primary_ip4": 3}),
+    ],
+)
+def test_primary_ip_fields(
+    adapter: NetboxAdapter,
+    mock_client: MagicMock,
+    object_type: str,
+    endpoint: str,
+    changes: dict[str, object],
+) -> None:
+    """The default rules allow assigning an address and setting the primary IP."""
+    mock_client.get.return_value = CURRENT
+    adapter.update_object(object_type, 42, changes, confirmed=True)
+    mock_client.update.assert_called_once_with(endpoint, 42, changes)

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from netbox_mcp_server.adapter.netbox_adapter import NetboxAdapter
-from netbox_mcp_server.rules import DEFAULT_RULES_FILE, load_rules
+from netbox_mcp_server.rules import DEFAULT_RULES_FILE, get_rules, load_rules
 
 CUSTOM = """
 [site_summary]
@@ -135,3 +135,10 @@ def test_preview_reports_missing_group_and_role(mock_client: MagicMock) -> None:
     assert "no VLAN group" in errors
     assert "role 'access' does not exist" in errors
     mock_client.create.assert_not_called()
+
+
+def test_descriptions_of_default_rules_reach_the_llm() -> None:
+    """The explanations of the rules file are part of the tool descriptions."""
+    rules = get_rules()
+    assert "- dcim.device: primary_ip4\n    Set the primary IP" in rules.describe_updates()
+    assert "\n    device is the device ID." in rules.describe_creates()

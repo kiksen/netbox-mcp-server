@@ -21,12 +21,33 @@ role = "access"
 vlan_range = [651, 699]
 
 # Felder, die netbox_update_object aendern darf, je Objekttyp.
+# description erklaert dem LLM, wofuer die Felder da sind (optional, auch bei [create]).
 [update."ipam.ipaddress"]
-fields = ["address", "description"]
+description = """
+Change the address or text of an IP, or assign it to an interface:
+assigned_object_type is "dcim.interface" and assigned_object_id the interface ID.
+"""
+fields = ["address", "description", "assigned_object_type", "assigned_object_id"]
+
+[update."dcim.device"]
+description = """
+Set the primary IP of a device: primary_ip4 is the ID of an IP address.
+The address must first be assigned to an interface of this device (see ipam.ipaddress).
+"""
+fields = ["primary_ip4"]
 
 # Objekttypen, die netbox_create_object anlegen darf, mit ihren Feldern.
 [create."ipam.vlangroup"]
+description = "VLAN group of a site: scope_type is \"dcim.site\" and scope_id the site ID."
 required = ["name", "slug", "scope_type", "scope_id"]
+optional = ["description"]
+
+[create."dcim.interface"]
+description = """
+Add an interface to a device, e.g. before assigning an IP address to it.
+device is the device ID. type is "virtual" for a VLAN interface, e.g. name "Vlan10".
+"""
+required = ["device", "name", "type"]
 optional = ["description"]
 
 # Automatische Wahl der naechsten freien IP: so viele Adressen am Netzanfang bleiben frei.

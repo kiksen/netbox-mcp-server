@@ -113,6 +113,14 @@ class NetboxPort(Protocol):
         confirmed: bool = False,
     ) -> dict[str, Any]: ...
 
+    def create_site_summary(
+        self,
+        site: str,
+        prefix: str,
+        description: str = "",
+        confirmed: bool = False,
+    ) -> dict[str, Any]: ...
+
     def get_next_free_ip_address(self, prefix: str) -> dict[str, Any]: ...
 
     def create_ip_address(

@@ -232,6 +232,22 @@ class NetBoxRestClient(NetBoxClientBase):
 
         return response.json()
 
+    @staticmethod
+    def _raise_with_reason(response: requests.Response) -> None:
+        """
+        Raise on an error status, keeping the reason NetBox gives in the body.
+
+        Args:
+            response: Response of a write request.
+
+        Raises:
+            requests.HTTPError: If the request failed.
+        """
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as err:
+            raise requests.HTTPError(f"{err}: {response.text[:1000]}", response=response) from err
+
     def create(self, endpoint: str, data: dict[str, Any]) -> dict[str, Any]:
         """
         Create a new object in NetBox via the REST API.
@@ -248,7 +264,7 @@ class NetBoxRestClient(NetBoxClientBase):
         """
         url = self._build_url(endpoint)
         response = self.session.post(url, json=data, verify=self.verify_ssl)
-        response.raise_for_status()
+        self._raise_with_reason(response)
         return response.json()
 
     def update(self, endpoint: str, id: int, data: dict[str, Any]) -> dict[str, Any]:
@@ -268,7 +284,7 @@ class NetBoxRestClient(NetBoxClientBase):
         """
         url = self._build_url(endpoint, id)
         response = self.session.patch(url, json=data, verify=self.verify_ssl)
-        response.raise_for_status()
+        self._raise_with_reason(response)
         return response.json()
 
     def delete(self, endpoint: str, id: int) -> bool:

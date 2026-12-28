@@ -401,6 +401,28 @@ def netbox_get_site_summary_prefixes(
     return nb.get_site_summary_prefixes(site, fields, limit, offset)
 
 
+@mcp.tool
+def netbox_create_site_summary(
+    site: Annotated[str, Field(description="Site name or slug, e.g. 'Berlin' or 'berlin'")],
+    prefix: Annotated[
+        str, Field(description="Summary prefix in CIDR notation, e.g. '10.0.0.0/16'")
+    ],
+    description: Annotated[str, Field(description="Optional description")] = "",
+    confirmed: Annotated[
+        bool, Field(description="True only after the user has approved the preview")
+    ] = False,
+    ctx: Context = CurrentContext(),
+) -> dict[str, Any]:
+    """
+    Create the site summary prefix of a site. Status, role and tenant are set by the server.
+
+    A summary should be larger than the networks it will hold. First call with confirmed=False
+    and show the user the preview. Call again with confirmed=True only after the user has
+    explicitly approved it.
+    """
+    return get_adapter(ctx).create_site_summary(site, prefix, description, confirmed)
+
+
 @mcp.tool(
     description="""
     Get all VLAN groups scoped to a specific site.
@@ -589,7 +611,6 @@ def netbox_update_object(
     confirmed=True only after the user has explicitly approved it.
 
     For IP addresses use netbox_create_ip_address.
-    A VLAN group of a site uses scope_type "dcim.site" and the site ID as scope_id.
 
     """
     + RULES.describe_creates()
